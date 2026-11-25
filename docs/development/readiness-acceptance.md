@@ -388,3 +388,38 @@ legacy registration with `status --check` while preserving its bytes.
 
 See the [operator recovery procedure](../guides/recovery.md#device-number-changes-after-restart)
 and the [engineering closeout](../rfcs/plans/durable-macos-directory-identity/CHECKPOINT.md).
+
+### Reopened MASK-0154
+
+Corrected candidate `eb59169b86a09fe9ba19c6f9be6d36a3cb8d8192` ran the
+native procedure again on macOS 26.6.2 (25G83), arm64 APFS. The project and
+personal scopes kept inodes 16 and 17 in both fixtures. The distinct volume
+with the Git common directory reported inode 18.
+
+| Native fixture | Scope device numbers | Scope volume UUID | Git common directory UUID |
+| --- | --- | --- | --- |
+| Durable A, first mount then renumbered | 16777247 → 16777251 | `bf0ed862-a4e0-4a58-bd24-c53d4d3b996e` | `2b256ff7-1b39-4061-af62-212f88918450` |
+| Replacement B at the same scope paths | 16777247 | `2b256ff7-1b39-4061-af62-212f88918450` | Outside this phase |
+| Legacy A, first mount through fallback remount | 16777247 → 16777251 → 16777247 → 16777251 | `467d39ae-9fc1-4e5f-8618-33057bffdd7d` | `c7dc2acd-d79e-4735-9549-b366168a4be4` |
+
+The Git common directory's device number alternated between 16777251 and
+16777247, opposite the scope volume. Both signed upgrade cases applied both
+scopes with `applied_verified`. Native canonical path, inode and UUID
+replacement remained blocked. The archived v1 recovery, four-alias migration,
+fallback with missing and zero UUID evidence, and signed upgrade after
+migration retained their expected results.
+
+Additional public CLI fixtures simulated UUID availability and process exits.
+They reproduced the old exit 8 from all three recovery modes with a returning
+known UUID. The correction completed and rolled back the interrupted
+transaction to exact bytes. A conflicting UUID, a previously unknown UUID
+and a further device-number change left the journal and controls untouched.
+The archived v2 journal replayed only its original edit set.
+
+A reviewed project rebind also restored an inherited repository approval
+after its parent boundary went stale. The preview exposed the independently
+observed boundary and its before and after identities. Recovery applied the
+reviewed approval, so the project and a sibling checkout of the same
+repository were authorized again. A changed origin rejected the stale
+approval, a conflicting parent volume blocked recovery, and unrelated
+repository approvals kept their exact values.
