@@ -123,3 +123,49 @@ and APFS images are disposable. No publication, deployment, or real upstream
 fetch was performed during the reopen. No human, independent or other native
 obligation remains within this correction. Closeout review runtime was the
 implementer's self-review. The next action is coordinator handback.
+
+## Recovery after an origin change
+
+Assignment `/root/rollback_0154` on `main`, run `mask-durable-identity`,
+segment `implementer-origin-rollback`. The owner's follow-up at
+`bbee6fd692c3b8e3f0a6bfd22c0181e1b9f7f98a` is limited to interrupted rebind
+recovery with no reviewed repository approval edits. Reopen commit
+`57f6bcc6b4f5189f22f800cc684e78bbd86aceca`. Verified source candidate
+`b7a611ead5a6d1ef6f9602d3fb38d2fd7da8ec2a`.
+
+- **AC05.** The archived baseline reproduced `recovery.conflict` after
+  adding a matching origin to a checkout with a pending registration-only
+  rebind. The candidate allowed read-only inspection, exact-byte rollback
+  and exact-byte completion. Recovery cleared the journal and preserved
+  the Git origin, unrelated approval bytes, declaration, lock and skill
+  link. A journal that identifies an unchanged repository boundary still
+  checks directory evidence. All three modes still refuse origin drift
+  when the journal changes a repository approval.
+- **AC06.** Four tests passed on native macOS 26.6.2 (25G83), arm64 APFS.
+  The report records device, inode and UUID observations, signed upgrade
+  outcomes and the simulated evidence and interruptions.
+  [Native and fixture results](../../../development/readiness-acceptance.md#mask-0154-recovery-after-an-origin-change)
+
+The fix applies the live origin check only to v3 journals with a derived
+repository approval edit. Inspection, completion and rollback share that
+validation. Prepare-time approval hashes and the check under the writer
+lock still bind the selected repository. Recovery verifies any recorded
+repository against the journal's containing approvals and checks the
+reviewed directory evidence and exact control snapshots. Version 1 and 2
+journals retain their original derivation.
+
+- `python3 -B -m unittest tests.test_durable_directory_identity -v` passed
+  four tests.
+- `python3 -B scripts/run_tests.py -j 6 -k tests.test_directory_rebind -k tests.test_fleet_maintenance -k tests.test_git_integration -k tests.test_readiness_entrypoints -k tests.test_pinned_recovery --slowest 5`
+  passed 54 tests with zero skips or failures. Both verification commands
+  allowed file transport and fixture-substituted SSH.
+- `python3 -B scripts/verify_documentation.py --root . --agent-skills ../AgentSkills`
+  and `git diff --check` verified the closeout.
+
+The source commit contains `mask_identity.py`, `tests/test_directory_rebind.py`
+and `docs/architecture/state-and-recovery.md`. Closeout updates this
+checkpoint, the readiness report, the card and the RFC tracker. Verification
+used disposable fixture homes, APFS images and local Git remotes. The
+source checkout was the sole worktree and all task-owned commands finished.
+Closeout review runtime was the implementer's self-review. Required
+acceptance is complete and the next action is coordinator handback.

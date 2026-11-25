@@ -423,3 +423,33 @@ reviewed approval, so the project and a sibling checkout of the same
 repository were authorized again. A changed origin rejected the stale
 approval, a conflicting parent volume blocked recovery, and unrelated
 repository approvals kept their exact values.
+
+### MASK-0154 recovery after an origin change
+
+On candidate `b7a611ead5a6d1ef6f9602d3fb38d2fd7da8ec2a`, public CLI
+fixtures interrupted a rebind after its first control write and then added
+an origin matching an existing repository approval. The archived baseline
+returned `recovery.conflict` with exit 8. On the corrected CLI, inspection
+preserved the journal, rollback restored the original bytes, and completion
+kept the exact reviewed after bytes. Both recovery actions cleared the
+journal and preserved the Git origin, integration policy, project
+declaration, lock and skill link. A reviewed repository boundary with
+unchanged identity still required matching directory evidence. When the
+journal changed a boundary identity, an origin change still blocked recovery.
+
+The native procedure passed all four tests on macOS 26.6.2 (25G83), arm64
+APFS. The project, personal and Git common directory inodes were 16, 17 and
+18, respectively.
+
+| Native fixture | Scope device numbers | Scope volume UUID | Git common directory UUID |
+| --- | --- | --- | --- |
+| Durable A, first mount then renumbered | 16777247 → 16777251 | `b7d77622-e34c-4fd8-a8b3-9975cca6c69b` | `40d3809e-7faa-4582-a532-caf3cf9502e9` |
+| Replacement B at the same scope paths | 16777247 | `40d3809e-7faa-4582-a532-caf3cf9502e9` | Outside this phase |
+| Legacy A, first mount through fallback remount | 16777247 → 16777251 → 16777247 → 16777251 | `ff086879-2d7a-417b-92c1-67335e2e19b7` | `fdd63a75-3474-49bd-a774-8f4955efb36c` |
+
+The Git common directory's device number alternated between 16777251 and
+16777247. Both native signed upgrade trials applied both scopes with
+`applied_verified`. Native path, inode and volume replacement remained
+blocked. The legacy trial verified archived v1 replay, migration of four
+fleet aliases, and reviewed fallback. The fixtures simulated process exits
+and missing or zero UUIDs.
