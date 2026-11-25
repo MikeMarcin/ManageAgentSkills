@@ -205,6 +205,18 @@ class FleetMaintenanceTests(FleetRpcFixture):
         self.assertFalse(self.cli(self.device_home, *rebind, '--dry-run', env=self.env)['would_change'])
         self.assertEqual(authority_path.read_bytes(), revoked)
 
+    def test_new_fleet_grant_observes_directory_of_legacy_registration(self):
+        path = self.device_home / 'state.json'
+        legacy = c.read_json(path)
+        legacy['user']['root_identity'] = c.identity(self.personal)
+        path.write_text(c.text_json(legacy))
+        before = path.read_bytes()
+        self.grant_rebind_scopes()
+        policy = fleet.current_authority(self.device_home)
+        self.assertEqual(policy['scopes']['personal']['root_identity'], c.directory_identity(self.personal))
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(fleet.public_authority(policy), fleet.public_authority(self.policy))
+
     def test_interrupted_fleet_scope_rebind_recovers_exact_controls(self):
         self.grant_rebind_scopes()
         previous = self.simulate_rebind_renumbering('personal', registration_current=False)

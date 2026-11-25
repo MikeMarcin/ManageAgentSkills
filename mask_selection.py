@@ -252,9 +252,16 @@ def validate_change(pending, home):
         unchanged = lambda rows: [row for row in rows if (row['root'], row['coordinate']) != (root, key)]
         if unchanged(before['overrides']) != unchanged(after['overrides']):
             c.fail('recovery.conflict', 'Compatibility mutation changes unrelated policy rows.', 8)
+        previous_identity = next((row['identity'] for row in before['overrides']
+                                  if (row['root'], row['coordinate']) == (root, key)), None)
         for row in after['overrides']:
-            if (row['root'], row['coordinate']) == (root, key) and row['identity'] != record['root_identity']:
-                c.fail('recovery.conflict', 'Override must use registered physical scope identity.', 8)
+            if (row['root'], row['coordinate']) != (root, key):
+                continue
+            identity = row['identity']
+            if identity != record['root_identity'] and ('volume_uuid' not in identity
+                    or (identity.get('device_fallback') and identity != previous_identity)
+                    or not c.directory_matches(Path(root), identity)):
+                c.fail('recovery.conflict', 'Override must bind the registered directory or its verified volume UUID.', 8)
     else:
         if change['policy_before'] != change['policy_after'] or len(pending['selected']) != 1:
             c.fail('recovery.conflict', 'A selection setter cannot change local authority.', 8)
@@ -349,7 +356,7 @@ def dispatch(args, output, home):
         record = records.get(str(root))
         if not pinned.is_pinned(record):
             c.fail(scope + '.not_registered', 'Register this v2 consumer explicitly with ' + scope + ' register before setting agents or compatibility policy.', 4)
-        c.registered_root(root, record, scope)
+        observed_identity = c.registered_root(root, record, scope)
         declaration, previous_lock = r.read_exact_lock(root, scope, home, config, verify=False)
         roots = [root]
         if setter:
@@ -373,7 +380,13 @@ def dispatch(args, output, home):
                 c.fail('skill.unknown', 'Override requires one selected SOURCE/ID.', 4)
             proposal_policy['overrides'] = [row for row in current_policy['overrides'] if (row['root'], row['coordinate']) != (str(root), coordinate)]
             if command == 'compatibility.override':
-                override = dict(root=str(root), identity=record['root_identity'], coordinate=coordinate, reason=args.reason)
+                old_rows = current_policy['overrides']
+                existing = next((row for row in old_rows if (row['root'], row['coordinate']) == (str(root), coordinate)), None)
+                if existing is not None and c.identity_matches(existing['identity'], observed_identity):
+                    identity = existing['identity']
+                else:
+                    identity = observed_identity if 'volume_uuid' in observed_identity else record['root_identity']
+                override = dict(root=str(root), identity=identity, coordinate=coordinate, reason=args.reason)
                 if getattr(args, 'agent', None):
                     override['agents'] = r.strings(args.agent, 'selection_policy', choices=set(c.ADAPTERS))
                 facts = device()
@@ -381,9 +394,7 @@ def dispatch(args, output, home):
                     override['platforms'] = [facts['platform']]
                 if getattr(args, 'architecture', False):
                     override['architectures'] = [facts['architecture']]
-                old_rows = current_policy['overrides']
-                existing = any((row['root'], row['coordinate']) == (str(root), coordinate) for row in old_rows)
-                if existing:
+                if existing is not None:
                     proposal_policy['overrides'] = [override if (row['root'], row['coordinate']) == (str(root), coordinate) else row for row in old_rows]
                 else:
                     proposal_policy['overrides'] = old_rows + [override]

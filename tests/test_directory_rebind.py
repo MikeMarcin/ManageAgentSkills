@@ -195,6 +195,20 @@ class DirectoryRebind(PublicFixture):
         pending.write_bytes(exact)
         self.assertTrue(self.machine('recover', '--rollback')['ok'])
 
+    def test_new_override_observes_the_directory_of_a_legacy_registration(self):
+        state_path = self.home / 'state.json'
+        state = c.read_json(state_path)
+        state['projects'][str(self.project)]['root_identity'] = c.identity(self.project)
+        state_path.write_text(c.text_json(state))
+        before = state_path.read_bytes()
+        command = ('compatibility', 'override', 'agentskills/alpha', '--project', self.project,
+                   '--agent', 'claude', '--reason', 'Fixture override')
+        self.assertTrue(self.machine(*command)['ok'])
+        [override] = c.read_json(self.home / 'selection-policy.json')['overrides']
+        self.assertEqual(override['identity'], c.directory_identity(self.project))
+        self.assertEqual(state_path.read_bytes(), before)
+        self.assertFalse(self.machine(*command)['changed'])
+
     @unittest.skipIf(os.name == 'nt', 'POSIX terminal required')
     def test_terminal_decline_and_confirmation(self):
         self.renumber()
