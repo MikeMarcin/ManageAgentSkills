@@ -1,7 +1,7 @@
 ---
 id: "RFC-MASK-0027"
 title: "Durable macOS directory identity for registered MASK scopes"
-status: "Implementing"
+status: "Auto-Verified"
 metadata: {"milestone_plan":{"id":"durable-macos-directory-identity","path":"docs/rfcs/plans/durable-macos-directory-identity/milestone-plan.json"}}
 ---
 
@@ -66,4 +66,4 @@ Preserve the device's public authority descriptor, epoch, controller enrollment,
 - **AC05** — Create pre-upgrade registrations and grants with the older CLI in disposable homes. Reproduce an already-rebound registration with a stale fleet binding using the registration-only recovery from before MASK-0152. The current reviewed migration repairs all matching aliases, rejects a stale approval and supports interrupted completion or rollback. Verify ordinary use and signed fleet operation across a subsequent renumbering without another review.
 - **AC06** — Run the native procedure on the candidate and record OS/build, filesystem, exact observations and CLI outcomes. Identify simulated cases and the native events actually observed. Add the operator procedure and results to the repository's recovery and acceptance documentation.
 
-Closeout: [MASK-0154](../issues/30-in-progress/MASK-0154-durable-macos-directory-identity.md).
+Closeout: [MASK-0154](../issues/60-done/MASK-0154-durable-macos-directory-identity.md).

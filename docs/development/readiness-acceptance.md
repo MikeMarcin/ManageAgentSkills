@@ -319,3 +319,72 @@ Limitations:
 - **Host loading** of the deployed roles is still `not_verified`.
 - **Earlier runs:** development runs of the same script at `1afd8b1` also passed 61/61, but the `8ea0fe5` run above is the recorded evidence.
 - **Artifacts:** the report, guard receipt and log are kept in the dispatch session scratchpad (`d7-final/qualifier/`), not in the repository.
+
+## Durable macOS directory identity
+
+Verified implementation `424cf04805c5d81ec5810c1c18bbc5f627e994a9` on macOS 26.6.2
+(build 25G83, arm64) with Python 3.15.0 and Apple Git 2.50.1. The
+[public fixture](../../tests/test_durable_directory_identity.py) used two
+independent disposable 128 MiB APFS images per scenario, fixture MASK homes
+outside both images and a local bare skill remote. Fleet used public controller
+enrollment, real OpenSSH signatures and a subprocess bridge in place of SSH
+delivery. The fixture cross-checked each observed UUID with
+`diskutil info -plist` for the directory's device from `df -P`.
+
+`python3 -B -m unittest tests.test_durable_directory_identity -v` passed four
+tests. Device and inode values below are native observations. Project and
+personal scopes used the same volume in each phase. The project's approved
+Git common directory was on the other volume.
+
+| Scenario | Scope device | Project and personal inodes | Scope volume UUID | Git common device, inode and volume UUID |
+| --- | ---: | --- | --- | --- |
+| Native A first mount | 16777239 | 16, 17 | `6c3f5023-1d82-48f9-999c-831c6efd02de` | 16777243, 18, `2e01ace2-a6f6-4d75-aa13-b951bc9e9c2a` |
+| Native A remounted | 16777243 | 16, 17 | `6c3f5023-1d82-48f9-999c-831c6efd02de` | 16777239, 18, `2e01ace2-a6f6-4d75-aa13-b951bc9e9c2a` |
+| Native B at A’s path | 16777239 | 16, 17 | `2e01ace2-a6f6-4d75-aa13-b951bc9e9c2a` | Outside this phase |
+| Archived CLI, A first mount | 16777239 | 16, 17 | `6b05607d-d425-48ae-be46-6ecd6917feb3` | 16777243, 18, `059c570a-5393-4f3f-b1ef-68a754f7d7a8` |
+| Archived CLI, A remounted | 16777243 | 16, 17 | `6b05607d-d425-48ae-be46-6ecd6917feb3` | 16777239, 18, `059c570a-5393-4f3f-b1ef-68a754f7d7a8` |
+| Migrated A remounted | 16777239 | 16, 17 | `6b05607d-d425-48ae-be46-6ecd6917feb3` | 16777243, 18, `059c570a-5393-4f3f-b1ef-68a754f7d7a8` |
+| Fallback A remounted | 16777243 | 16, 17 | `6b05607d-d425-48ae-be46-6ecd6917feb3` | 16777239, 18, `059c570a-5393-4f3f-b1ef-68a754f7d7a8` |
+
+- **Continuity and signed upgrade.** Normal registration and status checks
+  exited 0 after both native device numbers changed. Project Git approval and
+  hook ownership, personal startup integration and both compatibility
+  overrides remained applicable. No-op registration and inspection preserved
+  control, lock and generation bytes. An approved signed upgrade updated the
+  package locks and deployed bytes in both scopes with `applied_verified`.
+  The descriptor, epoch 2 and controller enrollment were preserved.
+- **Replacement.** Moving either directory and linking its recorded path to
+  the move, replacing the inode, and substituting the other APFS volume all
+  refused. The replacement volume reused both original device and inode
+  numbers in each scope and reported a different UUID. Register and rebind
+  exited 4 with scope-specific identity errors, status exited 7 with
+  `state.drift`, and signed previews blocked before consumer writes.
+  After explicit local registration of the replacement scopes, their old
+  grants still failed with `fleet.scope_changed` in signed previews and rebind.
+- **Legacy, fallback and recovery.** The archived pre-MASK-0152 CLI at
+  `d291842c7d3f577243405752c58d08f957bbb7f6` created the legacy registrations
+  and four aliases. Its interrupted registration-only v1 journal completed
+  with the new CLI. Personal readiness recovered while its signed fleet
+  preview reported `fleet.scope_changed`. The new v2 review exposed both
+  aliases on each scope, refused a stale hash, and restored exact bytes
+  after interrupted completion and rollback. A further native renumbering
+  kept both scopes ready and allowed an approved signed upgrade.
+- **Unavailable UUID.** The subprocess fixture injected a missing query
+  result and a packed zero UUID. It injected process exits for the journal
+  tests. Legacy exact bindings accepted missing, zero and readable UUID
+  observations without identity writes. Durable bindings withheld continuity
+  until reviewed fallback recorded the current device number and preserved
+  the known UUID. A further real remount blocked fallback while the query
+  remained unavailable. Returning the original UUID restored readiness and
+  signed preview. The old fallback grants refused the readable replacement
+  volume after fresh local registration.
+
+A separate public `mask update` test moved a disposable program checkout
+from `a06952a3f114cbeb1b368f732ba57086d2e6a70d` to the candidate through
+a local bare program remote. The preview listed six changed schemas and
+reported protocol 2 on both sides. The CLI required consent, rejected a
+different hash as `plan.stale`, applied the reviewed hash and read the
+legacy registration with `status --check` while preserving its bytes.
+
+See the [operator recovery procedure](../guides/recovery.md#device-number-changes-after-restart)
+and the [engineering closeout](../rfcs/plans/durable-macos-directory-identity/CHECKPOINT.md).
