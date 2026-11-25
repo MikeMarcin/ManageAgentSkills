@@ -140,8 +140,11 @@ def transition(before, root, scope, *, version=JOURNAL_VERSION, recorded=None):
     if version == JOURNAL_VERSION:
         repository = (recorded['repository'] if recorded is not None
                       else approved_boundary_repository(root, scope, policy))
-        if repository is not None and policy and scope == 'project':
-            boundaries = [entry for entry in ensure.repository_boundaries(root, policy) if entry['repository'] == repository]
+        if repository is not None:
+            if policy and scope == 'project':
+                boundaries = [entry for entry in ensure.repository_boundaries(root, policy) if entry['repository'] == repository]
+            if not boundaries:
+                c.fail('recovery.conflict', 'The recorded repository has no containing approval.', 8, root=str(root))
     for boundary in boundaries:
         path = Path(boundary['under'])
         previous = boundary['identity']
@@ -240,7 +243,7 @@ def validate_pending(pending, home):
         c.fail('recovery.conflict', 'Directory rebind changes unrelated controls.', 8)
     if not legacy:
         validate_live_observations(candidate)
-    if version == JOURNAL_VERSION:
+    if version == JOURNAL_VERSION and candidate.repository_boundaries:
         text = before['integration.json']
         policy = c.parse_json(text, 'integration') if text else None
         if approved_boundary_repository(root, scope, policy) != candidate.repository:

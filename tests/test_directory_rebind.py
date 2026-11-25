@@ -327,6 +327,62 @@ raise SystemExit(mask.main())
         self.assertTrue(self.machine('recover', '--rollback')['ok'])
         self.assertFalse(pending.exists())
 
+    def test_recovery_after_origin_added_without_reviewed_repository_edits(self):
+        self.approve('integration', 'approve', '--repository', self.upstream, '--under', self.base)
+        before = self.controls()
+        project_files = [self.project / name for name in ('.mask.json', '.mask.lock.json')]
+        project_bytes = [path.read_bytes() for path in project_files]
+        skill_link = self.project / '.agents/skills/alpha'
+        link_text = os.readlink(skill_link)
+        self.observation.update(MASK_FIXTURE_DEVICE_SHIFT='1', MASK_FIXTURE_VOLUME='')
+        for mode, transaction in (('rollback', 'rolled_back'), ('complete', 'committed')):
+            preview = self.machine('register', '--rebind', '--dry-run')['data']
+            self.assertEqual(preview['files'], ['state.json'])
+            self.assertNotIn('repository_boundaries', preview)
+            pending = self.interrupt(preview)
+            journal_bytes = pending.read_bytes()
+            journal = json.loads(journal_bytes)
+            self.assertIsNone(journal['repository'])
+            after = {name: journal['after'][name].encode() for name in before}
+            self.assertNotEqual(after['state.json'], before['state.json'])
+            self.assertEqual(after['integration.json'], before['integration.json'])
+            self.assertEqual(self.controls(), after)
+
+            self.git(self.project, 'remote', 'add', 'origin', str(self.upstream))
+            inspection = self.machine('recover', '--inspect')
+            self.assertEqual(self.controls(), after)
+            self.assertEqual(pending.read_bytes(), journal_bytes)
+            recovered = self.machine('recover', '--' + mode)
+            self.assertTrue(recovered['ok'], (mode, recovered))
+            self.assertEqual(recovered['transaction'], transaction)
+            self.assertTrue(inspection['ok'], inspection)
+            self.assertEqual(inspection['data']['pending'], journal)
+            self.assertEqual(self.controls(), before if mode == 'rollback' else after)
+            self.assertFalse(pending.exists())
+            self.assertEqual(self.git(self.project, 'remote', 'get-url', 'origin'), str(self.upstream))
+            self.assertEqual([path.read_bytes() for path in project_files], project_bytes)
+            self.assertEqual(os.readlink(skill_link), link_text)
+            self.git(self.project, 'remote', 'remove', 'origin')
+
+    def test_recovery_after_origin_changed_with_unchanged_reviewed_boundary(self):
+        self.git(self.project, 'remote', 'add', 'origin', str(self.upstream))
+        self.observation.update(MASK_FIXTURE_DEVICE_SHIFT='1', MASK_FIXTURE_VOLUME='')
+        self.approve('integration', 'approve', '--repository', self.upstream, '--under', self.base)
+        before = self.controls()
+        preview = self.machine('register', '--rebind', '--dry-run')['data']
+        self.assertEqual(preview['files'], ['state.json'])
+        self.assertNotIn('repository_boundaries', preview)
+        pending = self.interrupt(preview)
+        journal = json.loads(pending.read_bytes())
+        self.assertEqual(journal['repository'], str(self.upstream))
+        self.assertIn(str(self.base), journal['observations'])
+
+        self.git(self.project, 'remote', 'set-url', 'origin', str(self.source))
+        self.assert_recovery_refuses(pending, MASK_FIXTURE_OTHER_VOLUME_AT=str(self.base))
+        self.assertTrue(self.machine('recover', '--rollback')['ok'])
+        self.assertEqual(self.controls(), before)
+        self.assertFalse(pending.exists())
+
     def test_project_rebind_migrates_matching_ancestor_repository_boundaries(self):
         self.git(self.project, 'remote', 'add', 'origin', str(self.upstream))
         sibling = self.base / 'sibling'
@@ -362,6 +418,9 @@ raise SystemExit(mask.main())
         self.git(self.project, 'remote', 'set-url', 'origin', str(self.upstream))
         pending = self.interrupt(preview)
         self.assertEqual(self.controls()['integration.json'], before['integration.json'])
+        self.git(self.project, 'remote', 'set-url', 'origin', str(self.source))
+        self.assert_recovery_refuses(pending)
+        self.git(self.project, 'remote', 'set-url', 'origin', str(self.upstream))
         self.assert_recovery_refuses(pending, MASK_FIXTURE_OTHER_VOLUME_AT=str(self.base))
         self.assertTrue(self.machine('recover', '--complete')['ok'])
         self.assertFalse(pending.exists())

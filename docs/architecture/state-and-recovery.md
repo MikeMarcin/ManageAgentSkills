@@ -95,9 +95,12 @@ The `directory.rebind` v3 journal binds directory observations, the matching
 approved repository when applicable, and exact before/after bytes for the
 fixed local controls. Repository boundaries use their own observations.
 Recovery derives the permitted transition from the journal evidence, then
-checks the live evidence separately before restoring either side. A previously
-known UUID can return during fallback recovery if the canonical path, device
-number and inode still match. The reader preserves the original boundary
-selection for v2 journals and the original legacy transition for v1 journals,
-including those created before fleet alias migration. Ordinary pinned journals
-preserve each binding with their existing workspace and ownership guards.
+checks the live evidence separately before restoring either side. If the
+journal changes a repository approval, recovery also requires the reviewed
+origin. Otherwise, origin changes leave the reviewed control snapshots eligible
+for replay. A previously known UUID can return during fallback recovery if the
+canonical path, device number and inode still match. The reader preserves the
+original boundary selection for v2 journals and the original legacy transition
+for v1 journals, including those created before fleet alias migration. Ordinary
+pinned journals preserve each binding with their existing workspace and
+ownership guards.
