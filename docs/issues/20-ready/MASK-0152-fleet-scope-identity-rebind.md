@@ -2,7 +2,7 @@
 schema: "implement-rfc.card.v1"
 id: "MASK-0152"
 title: "Carry a reviewed directory rebind into the fleet scope binding"
-status: "Backlog"
+status: "Ready"
 rfcs: []
 depends_on: []
 metadata: {"requested":"2026-11-10","origin":"Field report on macOS, MASK 0.3.0, following MASK-0115","milestone_plan":{"id":"fleet-scope-identity-rebind","path":"docs/rfcs/plans/fleet-scope-identity-rebind/milestone-plan.json"}}
