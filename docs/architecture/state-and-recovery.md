@@ -83,17 +83,27 @@ integration identities and compatibility override identities. Existing
 repository-wide clone-boundary grants are separate: explicitly reapprove their
 boundary with `mask integration approve --repository ID --under ROOT` if needed.
 
+On an enrolled device, the same plan also updates the physical directory
+identity of active scope aliases with the same canonical root and scope type.
+The plan lists `fleet/authority.json` and reports the aliases and their before
+and after identities in `fleet_scopes`. This also works when an earlier MASK
+version already updated the registration. That case can update the local fleet
+binding alone. The public descriptor, authority epoch, sequence floor, actions,
+sources and controller enrollment stay the same.
+
 A replacement inode, changed Git common directory, linked parent, conflicting
 leaf or changed owned link refuses. Review hashes bind exact before/after
-controls; changed approvals refuse `plan.stale`. Inode reuse cannot establish
+controls, including the device's fleet authority snapshot. Changed approvals
+refuse `plan.stale`. Inode reuse cannot establish
 physical continuity, so rebind requires the operator's reviewed decision rather
 than automatically trusting equal inodes on different devices. Missing scopes
 can be deliberately abandoned through the existing `unregister --keep-links`
 path, which leaves all content in place.
 
-The `directory.rebind` journal records only fixed machine controls and the
-selected canonical root. Interrupted publication is inspected and completed or
-rolled back with `mask recover`; changed controls or replacement identities
-refuse recovery. No package scripts are replayed. Keep the same program revision
+The `directory.rebind` journal records the fixed machine controls and the
+selected canonical root. Recovery recomputes the permitted transition and
+requires each control to match a recorded side. Use `mask recover` to inspect,
+complete or roll back an interruption. Rebind journals written before the fleet
+change can still recover their original controls. Keep the same program revision
 until the pending operation is resolved. After rebind, ordinary unregister can
 remove only unchanged owned leaf links under its existing checks.

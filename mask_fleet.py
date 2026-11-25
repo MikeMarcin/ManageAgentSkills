@@ -97,11 +97,16 @@ def record(raw):
         invalid('Invalid bounded UTF-8 fleet record.')
 
 
-def data(path, *, missing=False, limit=RECORD_BYTES):
+def record_bytes(path, *, missing=False, limit=RECORD_BYTES):
     c.parents_safe(Path(path.anchor), path)
     if missing and c.kind(path) == 'missing':
         return None
-    return record(resolve.regular_bytes(path, limit))
+    return resolve.regular_bytes(path, limit)
+
+
+def data(path, *, missing=False, limit=RECORD_BYTES):
+    raw = record_bytes(path, missing=missing, limit=limit)
+    return record(raw) if raw is not None else None
 
 
 def put(path, value, expected, *, limit=RECORD_BYTES):
@@ -347,16 +352,20 @@ def authority(value, *, local=False):
     return value
 
 
+def local_authority(value):
+    authority(value, local=True)
+    for scope in value['scopes'].values():
+        observed = scope.get('root_identity')
+        c.fields(observed, ('device', 'inode'), family='fleet')
+        if any(type(part) is not int or not 0 <= part < 2 ** 128 for part in observed.values()):
+            invalid('Invalid enrolled physical scope identity.')
+    return value
+
+
 def current_authority(home, *, missing=False):
     value = data(path(home, 'authority'), missing=True)
     if value is not None:
-        authority(value, local=True)
-        for scope in value['scopes'].values():
-            observed = scope.get('root_identity')
-            c.fields(observed, ('device', 'inode'), family='fleet')
-            if any(type(part) is not int or not 0 <= part < 2 ** 128 for part in observed.values()):
-                invalid('Invalid enrolled physical scope identity.')
-        return value
+        return local_authority(value)
     if not missing:
         c.fail('fleet.controller_unknown', 'No local controller authority is enrolled.', 4)
 

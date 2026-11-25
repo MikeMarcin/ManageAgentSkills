@@ -55,6 +55,12 @@
             "string",
             "null"
           ]
+        },
+        "fleet/authority.json": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false
@@ -84,6 +90,12 @@
           ]
         },
         "selection-policy.json": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fleet/authority.json": {
           "type": [
             "string",
             "null"

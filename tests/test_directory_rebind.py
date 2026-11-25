@@ -140,8 +140,8 @@ class DirectoryRebind(PublicFixture):
                            'import mask, mask_fs\n' +
                            'mask_fs.checkpoint = lambda label: os._exit(79) if label == "rebind-control" else None\n' +
                            'sys.exit(mask.main())\n')
-        for mode in ('rollback', 'complete'):
-            with self.subTest(mode=mode):
+        for mode, legacy in (('rollback', False), ('complete', True)):
+            with self.subTest(mode=mode, legacy=legacy):
                 self.renumber()
                 before = self.controls()
                 preview = self.machine('register', '--rebind', '--dry-run')
@@ -151,7 +151,13 @@ class DirectoryRebind(PublicFixture):
                 finally:
                     self.entrypoint = ENTRY
                 self.assertEqual(crash.returncode, 79)
-                self.assertTrue((self.home / 'pending.json').is_file())
+                pending_path = self.home / 'pending.json'
+                self.assertTrue(pending_path.is_file())
+                if legacy:
+                    pending = json.loads(pending_path.read_text(encoding='utf-8'))
+                    for side in ('before', 'after'):
+                        del pending[side]['fleet/authority.json']
+                    pending_path.write_text(c.text_json(pending), encoding='utf-8')
                 self.assertTrue(self.machine('recover', '--inspect')['ok'])
                 recovered = self.machine('recover', '--' + mode)
                 self.assertTrue(recovered['ok'], recovered)

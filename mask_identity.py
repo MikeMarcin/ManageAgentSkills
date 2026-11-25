@@ -6,7 +6,9 @@ from pathlib import Path
 
 import mask_core as c
 
-FILES = ('state.json', 'integration.json', 'integrations.json', 'selection-policy.json')
+LOCAL_CONTROLS = ('state.json', 'integration.json', 'integrations.json', 'selection-policy.json')
+FLEET_CONTROL = 'fleet/authority.json'
+FILES = (*LOCAL_CONTROLS, FLEET_CONTROL)
 
 
 def rebound(path, expected):
@@ -17,6 +19,41 @@ def rebound(path, expected):
     if actual['inode'] != expected['inode']:
         c.fail('project.identity_changed', 'Directory inode changed; rebind refuses a replacement.', 4, root=str(path))
     return actual
+
+
+def fleet_transition(text, root, scope, current):
+    import mask_fleet as fleet
+
+    if text is None:
+        return text, {}
+    if not isinstance(text, str):
+        fleet.invalid('Invalid fleet authority snapshot.')
+    try:
+        raw = text.encode('utf-8')
+    except UnicodeError:
+        fleet.invalid('Invalid fleet authority snapshot.')
+    if len(raw) > fleet.RECORD_BYTES:
+        fleet.invalid('Fleet authority snapshot exceeds its byte limit.')
+    policy = fleet.local_authority(fleet.record(raw))
+    changes = {}
+    if policy.get('revoked'):
+        return text, changes
+    for alias, grant in policy['scopes'].items():
+        if grant['root'] != str(root) or grant['scope'] != scope:
+            continue
+        previous = grant['root_identity']
+        if previous['inode'] != current['inode']:
+            c.fail('fleet.scope_changed', 'Enrolled directory inode changed; rebind refuses a replacement.', 4,
+                   root=str(root), scope_alias=alias)
+        if previous != current:
+            grant['root_identity'] = current
+            changes[alias] = dict(before=previous, after=current)
+    if not changes:
+        return text, changes
+    updated = c.text_json(fleet.local_authority(policy))
+    if len(updated.encode('utf-8')) > fleet.RECORD_BYTES:
+        fleet.invalid('Rebound fleet authority exceeds its byte limit.')
+    return updated, changes
 
 
 def transition(before, root, scope):
@@ -68,12 +105,24 @@ def transition(before, root, scope):
             if name == 'state.json':
                 value['generation'] += 1
             after[name] = c.text_json(value)
-    return after
+    fleet_changes = {}
+    if FLEET_CONTROL in before:
+        after[FLEET_CONTROL], fleet_changes = fleet_transition(before[FLEET_CONTROL], root, scope, current)
+    return after, fleet_changes
 
 
-def read_controls(home):
-    return {name: c.read_text(home / name, 'state' if name == 'state.json' else 'integration', missing=name != 'state.json')
-            for name in FILES}
+def read_controls(home, files=FILES):
+    controls = {name: c.read_text(home / name, 'state' if name == 'state.json' else 'integration', missing=name != 'state.json')
+                for name in LOCAL_CONTROLS}
+    if FLEET_CONTROL in files:
+        import mask_fleet as fleet
+
+        raw = fleet.record_bytes(home / FLEET_CONTROL, missing=True)
+        try:
+            controls[FLEET_CONTROL] = raw.decode('utf-8') if raw is not None else None
+        except UnicodeError:
+            fleet.invalid('Expected UTF-8 fleet authority.')
+    return controls
 
 
 def check_links(root, record):
@@ -97,25 +146,31 @@ def validate_pending(pending, home):
     if not root.is_absolute() or str(root) != pending['root']:
         c.fail('recovery.conflict', 'Noncanonical rebind root.', 8)
     for side in ('before', 'after'):
-        c.fields(pending[side], FILES, family='recovery', versions=())
-    if transition(pending['before'], root, pending['scope']) != pending['after']:
+        c.fields(pending[side], LOCAL_CONTROLS, (FLEET_CONTROL,), family='recovery', versions=())
+    after, _ = transition(pending['before'], root, pending['scope'])
+    if after != pending['after']:
         c.fail('recovery.conflict', 'Directory rebind changes unrelated controls.', 8)
     record = c.consumer_records(c.state(c.parse_json(pending['before']['state.json'])))[str(root)]
     check_links(root, record)
-    for name, actual in read_controls(home).items():
+    # Older journals contain only the registration and integration controls.
+    controls = read_controls(home, pending['before'])
+    for name, actual in controls.items():
         if actual not in (pending['before'][name], pending['after'][name]):
             c.fail('recovery.conflict', 'Rebind control changed after preparation.', 8, file=name)
+    return controls
 
 
 def restore(pending, home, side):
     import mask_fs as fs
-    validate_pending(pending, home)
+    controls = validate_pending(pending, home)
     for name in FILES:
-        if pending['before'][name] == pending['after'][name]:
+        if name not in controls or pending['before'][name] == pending['after'][name]:
             continue
-        validate_pending(pending, home)
-        c.atomic_text(home / name, pending[side][name], c.read_text(home / name))
+        c.atomic_text(home / name, pending[side][name], controls[name])
         fs.checkpoint('rebind-control')
+        controls = validate_pending(pending, home)
+    if controls != pending[side]:
+        c.fail('recovery.conflict', 'Rebind controls differ from the selected recovery state.', 8)
     fs.clear_pending(home, pending)
 
 
@@ -136,13 +191,15 @@ def rebind(args, output, home):
         root = Path(record['root'])
     else:
         root = c.project_root(getattr(args, 'project', None))
-    after = transition(before, root, scope)
+    after, fleet_changes = transition(before, root, scope)
     record = c.consumer_records(state)[str(root)]
     check_links(root, record)
     pending = dict(schema_version=1, operation='directory.rebind', root=str(root), scope=scope, before=before, after=after)
     plan_hash = c.digest(pending)
     output['data'] = dict(root=str(root), scope=scope, rebind=dict(before=record['root_identity'], after=c.identity(root)), plan_hash=plan_hash,
                           files=[name for name in FILES if before[name] != after[name]])
+    if fleet_changes:
+        output['data']['fleet_scopes'] = fleet_changes
     output['would_change'] = before != after
     output['actions'] = [dict(kind='directory.rebind', path=str(root), status='planned')] if before != after else []
     if getattr(args, 'expect_plan_hash', plan_hash) != plan_hash:
@@ -153,14 +210,20 @@ def rebind(args, output, home):
         if not consent.interactive(args):
             c.fail('confirmation.required', 'Preview mask register --rebind --dry-run --json, then use --approve-plan HASH.', 4)
         proposal = dict(question='Rebind this unchanged directory and its existing approvals?')
-        if not consent.ask(proposal, f"Directory: {present.clean(root)}\nOriginal inode matches; device identity will be updated.\n"):
+        detail = f"Directory: {present.clean(root)}\nOriginal inode matches; device identity will be updated.\n"
+        if fleet_changes:
+            detail += f"{FLEET_CONTROL} scopes: {', '.join(sorted(fleet_changes))}\n"
+        if not consent.ask(proposal, detail):
             c.fail('confirmation.declined', 'Rebind declined; controls were preserved.', 4)
     with c.writer_lock(home):
         if c.kind(home / 'pending.json') != 'missing':
             c.fail('recovery.required', 'Recover the pending operation first.', 8)
-        if read_controls(home) != before or transition(before, root, scope) != after:
+        if read_controls(home) != before:
             c.fail('plan.stale', 'Rebind changed during review; nothing applied.', 4)
-        validate_pending(pending, home)
+        validated_after, _ = transition(before, root, scope)
+        if validated_after != after:
+            c.fail('plan.stale', 'Rebind changed during review; nothing applied.', 4)
+        check_links(root, record)
         c.atomic_text(home / 'pending.json', c.text_json(pending), None)
         fs.checkpoint('rebind-intent')
         try:

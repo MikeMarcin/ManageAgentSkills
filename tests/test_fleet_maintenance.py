@@ -93,6 +93,184 @@ class FleetMaintenanceTests(FleetRpcFixture):
         self.git(root, 'config', 'commit.gpgSign', 'false')
         self.git(root, 'config', 'core.autocrlf', 'false')
 
+    def grant_rebind_scopes(self, project=None):
+        self.policy['epoch'] += 1
+        self.policy['actions'] += ['upgrade-inspect', 'upgrade-apply']
+        personal = self.policy['scopes']['personal']
+        personal['upgrade'] = True
+        self.policy['scopes']['personal-inspect'] = {key: personal[key] for key in ('scope', 'root', 'sources')}
+        if project is not None:
+            self.policy['scopes']['project'] = dict(personal, scope='project', root=str(project))
+        self.authorize(self.policy)
+        self.set_peer('laptop', self.device, self.policy, self.device_home, ENTRY)
+
+    def simulate_rebind_renumbering(self, alias, *, registration_current=True):
+        authority_path = fleet.path(self.device_home, 'authority')
+        authority = fleet.current_authority(self.device_home)
+        grant = authority['scopes'][alias]
+        previous = dict(grant['root_identity'], device=grant['root_identity']['device'] + 1)
+        for scope in authority['scopes'].values():
+            if scope['root'] == grant['root']:
+                scope['root_identity'] = previous
+        authority_path.write_text(c.text_json(authority), encoding='utf-8')
+        if not registration_current:
+            path = self.device_home / 'state.json'
+            state = json.loads(path.read_text(encoding='utf-8'))
+            c.consumer_records(state)[grant['root']]['root_identity'] = previous
+            path.write_text(c.text_json(state), encoding='utf-8')
+        return previous
+
+    def test_reviewed_directory_rebind_restores_existing_fleet_enrollment(self):
+        project = self.base / 'rebind project'
+        self.init_git(project)
+        self.cli(self.device_home, 'install', 'fixture/alpha', '--project', project, '--no-update', env=self.env)
+        self.grant_rebind_scopes(project)
+        descriptor = self.cli(self.device_home, 'fleet', 'device', 'descriptor')['data']
+        binding_path = transport.peer_path(self.controller_home, 'laptop')
+        binding = binding_path.read_bytes()
+        authority_path = fleet.path(self.device_home, 'authority')
+        state_path = self.device_home / 'state.json'
+        personal_old = self.simulate_rebind_renumbering('personal')
+        project_old = self.simulate_rebind_renumbering('project', registration_current=False)
+        authority_before = fleet.current_authority(self.device_home)
+
+        def fleet_targets():
+            preview = self.public('upgrade', '--all', '--all-devices', '--dry-run')['data']
+            return {row['scope']: row for row in preview['plan']['targets']}
+
+        blocked = fleet_targets()
+        self.assertEqual((blocked['personal']['status'], blocked['personal']['reason']),
+                         ('blocked', 'fleet.scope_changed'))
+        self.assertEqual((blocked['project']['status'], blocked['project']['reason']),
+                         ('blocked', 'project.identity_changed'))
+        self.assertTrue(self.cli(self.device_home, 'status', '--user', '--check', env=self.env)['ok'])
+
+        personal = ('register', '--user', '--rebind')
+        before = (state_path.read_bytes(), authority_path.read_bytes())
+        preview = self.cli(self.device_home, *personal, '--dry-run', env=self.env)['data']
+        self.assertEqual((state_path.read_bytes(), authority_path.read_bytes()), before)
+        self.assertEqual(preview['files'], ['fleet/authority.json'])
+        change = dict(before=personal_old, after=c.identity(self.personal))
+        self.assertEqual(preview['fleet_scopes'], {'personal': change, 'personal-inspect': change})
+        self.assertEqual(self.cli(self.device_home, *personal, env=self.env, code=4)['error']['code'],
+                         'confirmation.required')
+        approved = self.cli(self.device_home, *personal, '--approve-plan', preview['plan_hash'], env=self.env)
+        self.assertTrue(approved['changed'])
+        self.assertEqual(state_path.read_bytes(), before[0])
+        self.assertEqual(fleet.current_authority(self.device_home)['scopes']['project'], authority_before['scopes']['project'])
+
+        work = ('register', '--project', project, '--rebind')
+        preview = self.cli(self.device_home, *work, '--dry-run', env=self.env)['data']
+        self.assertEqual(preview['files'], ['state.json', 'fleet/authority.json'])
+        self.assertEqual(preview['fleet_scopes'], {'project': dict(before=project_old, after=c.identity(project))})
+        self.assertTrue(self.cli(self.device_home, *work, '--approve-plan', preview['plan_hash'], env=self.env)['changed'])
+        self.assertFalse(self.cli(self.device_home, *work, '--dry-run', env=self.env)['would_change'])
+
+        self.assertEqual(self.cli(self.device_home, 'fleet', 'device', 'descriptor')['data'], descriptor)
+        self.assertEqual(binding_path.read_bytes(), binding)
+        for row in fleet_targets().values():
+            self.assertIn(row['status'], ('planned', 'not_applicable'), row)
+
+    def test_fleet_scope_rebind_refuses_stale_authority_and_replacement(self):
+        self.grant_rebind_scopes()
+        self.simulate_rebind_renumbering('personal')
+        rebind = ('register', '--user', '--rebind')
+        preview = self.cli(self.device_home, *rebind, '--dry-run', env=self.env)['data']
+        authority_path = fleet.path(self.device_home, 'authority')
+        authority = fleet.current_authority(self.device_home)
+        authority['scopes']['personal-inspect']['root_identity']['device'] += 1
+        authority_path.write_text(c.text_json(authority), encoding='utf-8')
+        before = authority_path.read_bytes()
+        stale = self.cli(self.device_home, *rebind, '--approve-plan', preview['plan_hash'], env=self.env, code=4)
+        self.assertEqual(stale['error']['code'], 'plan.stale')
+        self.assertEqual(authority_path.read_bytes(), before)
+
+        self.personal.rename(self.personal.with_name('original personal'))
+        self.personal.mkdir()
+        # A current local registration cannot make a replacement inode eligible for this grant.
+        state_path = self.device_home / 'state.json'
+        state = json.loads(state_path.read_text(encoding='utf-8'))
+        state['user']['root_identity'] = c.identity(self.personal)
+        state_path.write_text(c.text_json(state), encoding='utf-8')
+        refused = self.cli(self.device_home, *rebind, '--dry-run', env=self.env, code=4)
+        self.assertEqual(refused['error']['code'], 'fleet.scope_changed')
+        self.assertEqual(authority_path.read_bytes(), before)
+        [row] = self.public('upgrade', '--all', '--dry-run')['data']['plan']['targets']
+        self.assertEqual((row['status'], row['reason']), ('blocked', 'fleet.scope_changed'))
+
+        revoke = ('fleet', 'device', 'revoke-controller')
+        review = self.cli(self.device_home, *revoke, '--dry-run')['data']['plan_hash']
+        self.cli(self.device_home, *revoke, '--approve-plan', review)
+        revoked = authority_path.read_bytes()
+        self.assertFalse(self.cli(self.device_home, *rebind, '--dry-run', env=self.env)['would_change'])
+        self.assertEqual(authority_path.read_bytes(), revoked)
+
+    def test_interrupted_fleet_scope_rebind_recovers_exact_controls(self):
+        self.grant_rebind_scopes()
+        previous = self.simulate_rebind_renumbering('personal', registration_current=False)
+        rebind = ('register', '--user', '--rebind')
+        pending_path = self.device_home / 'pending.json'
+        state_path = self.device_home / 'state.json'
+        authority_path = fleet.path(self.device_home, 'authority')
+        before = (state_path.read_bytes(), authority_path.read_bytes())
+        descriptor = self.cli(self.device_home, 'fleet', 'device', 'descriptor')['data']
+        script = '''
+import os, sys, mask, mask_fs
+remaining = int(sys.argv.pop(1))
+
+def interrupt(point):
+    global remaining
+    if point == 'rebind-control':
+        remaining -= 1
+        if remaining == 0:
+            os._exit(91)
+
+mask_fs.checkpoint = interrupt
+raise SystemExit(mask.main(sys.argv[1:]))
+'''
+
+        for mode in ('rollback', 'complete'):
+            with self.subTest(mode=mode):
+                preview = self.cli(self.device_home, *rebind, '--dry-run', env=self.env)['data']
+                args = ('--home', str(self.device_home), *rebind, '--approve-plan', preview['plan_hash'], '--json')
+                count = '2' if mode == 'rollback' else '1'
+                crash = subprocess.run([sys.executable, '-B', '-c', script, count, *args], cwd=ENTRY.parent,
+                                       env=self.env, capture_output=True, timeout=20)
+                self.assertEqual(crash.returncode, 91, crash.stderr)
+                self.assertTrue(pending_path.is_file())
+                self.assertNotEqual(state_path.read_bytes(), before[0])
+                self.assertEqual(authority_path.read_bytes() == before[1], mode == 'complete')
+                self.assertEqual(self.cli(self.device_home, *rebind, '--dry-run', env=self.env, code=8)['error']['code'],
+                                 'recovery.required')
+                pending = self.cli(self.device_home, 'recover', '--inspect')['data']['pending']
+                self.assertEqual(pending['before']['fleet/authority.json'].encode(), before[1])
+                if mode == 'complete':
+                    altered = json.loads(pending['after']['fleet/authority.json'])
+                    altered['minimum_sequence'] += 1
+                    pending_bytes = pending_path.read_bytes()
+                    pending['after']['fleet/authority.json'] = c.text_json(altered)
+                    pending_path.write_text(c.text_json(pending), encoding='utf-8')
+                    invalid = self.cli(self.device_home, 'recover', '--complete', code=8)
+                    self.assertEqual(invalid['error']['code'], 'recovery.conflict')
+                    self.assertEqual(authority_path.read_bytes(), before[1])
+                    pending_path.write_bytes(pending_bytes)
+
+                    authority_path.write_bytes(before[1] + b'\n')
+                    changed = self.cli(self.device_home, 'recover', '--complete', code=8)
+                    self.assertEqual(changed['error']['code'], 'recovery.conflict')
+                    self.assertTrue(pending_path.is_file())
+                    self.assertEqual(authority_path.read_bytes(), before[1] + b'\n')
+                    authority_path.write_bytes(before[1])
+                self.assertTrue(self.cli(self.device_home, 'recover', '--' + mode)['changed'])
+                self.assertFalse(pending_path.exists())
+                if mode == 'rollback':
+                    self.assertEqual((state_path.read_bytes(), authority_path.read_bytes()), before)
+
+        self.assertEqual(self.cli(self.device_home, 'fleet', 'device', 'descriptor')['data'], descriptor)
+        current = fleet.current_authority(self.device_home)['scopes']['personal']['root_identity']
+        self.assertEqual(current, c.identity(self.personal))
+        self.assertNotEqual(current, previous)
+
     def test_bare_install_and_legacy_skill_update(self):
         self.policy['epoch'] += 1
         self.policy['scopes']['personal']['rollout'] = True

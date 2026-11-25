@@ -112,6 +112,14 @@ integration identities and compatibility override identities. Existing
 repository-wide clone-boundary grants are separate: explicitly reapprove their
 boundary with `mask integration approve --repository ID --under ROOT` if needed.
 
+On an enrolled device, run the same preview and approval on that device for each
+affected scope. If you already rebound the registration and a fleet upgrade
+reports `fleet.scope_changed`, run the same rebind command again with a new
+preview. Review `fleet/authority.json` in `files` and the affected aliases in
+`fleet_scopes`, then apply that hash. The device keeps its existing grants,
+epoch and controller enrollment. Take a fresh preview for each scope after
+applying the previous one, then preview the fleet upgrade again on the controller.
+
 A replacement inode, changed Git common directory, linked parent, conflicting
 leaf or changed owned link refuses. Review hashes bind exact before/after
 controls; changed approvals refuse `plan.stale`. Inode reuse cannot establish
