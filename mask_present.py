@@ -1182,6 +1182,11 @@ def render_forget(data, output):
     return [headline(output, 'workspace forget')] + fields(data, [('root', 'root'), ('abandoned paths', 'abandoned_paths')]) + actions(output) + plan_guard(data, output)
 
 
+def rebind_repository_boundaries(data):
+    return [f"  Repository approval for {clean(row['repository'])} under {clean(row['under'])} also applies to other checkouts there."
+            for row in data.get('repository_boundaries', ())]
+
+
 def render_lifecycle(data, output):
     if data.get('rebind'):
         verb = 'Rebound' if output['changed'] else 'Would rebind' if output['would_change'] else 'Identity already current for'
@@ -1192,6 +1197,7 @@ def render_lifecycle(data, output):
         lines.extend('  ' + clean(path) for path in data.get('files', []))
         if data.get('fleet_scopes'):
             lines.append('  fleet/authority.json scopes: ' + ', '.join(sorted(data['fleet_scopes'])))
+        lines.extend(rebind_repository_boundaries(data))
         lines += ['  Existing approvals and managed links preserved.', '  Run mask repair to check readiness.']
         return lines + plan_guard(data, output)
     if data.get('recovery'):

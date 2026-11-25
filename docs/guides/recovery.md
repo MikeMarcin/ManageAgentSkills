@@ -108,12 +108,19 @@ mask register --user --rebind --approve-plan sha256:HASH_FROM_PREVIEW
 ```
 
 Check `data.observations` for the observed inode, device number and volume UUID
-of the root and any separately approved Git directory. A null UUID indicates
-unavailable volume evidence. Check `data.files` for affected controls and
-`data.fleet_scopes` for the before and after identities of each affected alias.
+of the root, any approved Git common directory and any matching repository
+approval boundary. A null UUID indicates unavailable volume evidence. Check
+`data.files` for affected controls, `data.fleet_scopes` for affected aliases
+and `data.repository_boundaries` for repository approvals whose directory
+identity will change. Both approval lists show before and after identities.
 In a terminal, `mask register --rebind` offers the same review with a default of
 no. Take a fresh preview after applying the previous scope because registrations
 and aliases share control files.
+
+For a Git worktree, rebind includes existing repository approvals for its
+`origin` when their boundary contains the checkout. MASK observes each boundary
+at its own path. Updating that approval can also restore readiness authority
+for other checkouts of the same repository under the same boundary.
 
 If a known UUID is temporarily unavailable, automatic continuity pauses unless
 you have already approved fallback for the current device number. After
@@ -128,13 +135,14 @@ If an earlier rebind recovered the local registration and the controller still
 reports `fleet.scope_changed`, review the same scope again on the device. The
 plan can migrate matching stale aliases under the current epoch and enrollment.
 Afterward, run `mask status --check` on the device and preview the fleet upgrade
-again on the controller. Rebind updates identity controls only. Existing
-repository boundary approvals above the registered root can be reviewed through
-`mask integration approve --repository ID --under ROOT`.
+again on the controller. Rebind updates identity controls only.
 
 If rebind stops partway through, use `mask recover --inspect` followed by
-`mask recover --complete` or `mask recover --rollback`. Recovery requires the
-reviewed directory evidence and unchanged control snapshots. Missing scopes
-can be explicitly retired with `unregister --keep-links`, which abandons MASK's
-ownership while preserving the existing content. See the
+`mask recover --complete` or `mask recover --rollback`. Recovery verifies the
+reviewed directory evidence and control snapshots. If the known UUID becomes
+readable during fallback recovery, the reviewed canonical path, device number
+and inode must still match. Recovery refuses a different UUID or a UUID with
+no prior evidence and preserves the pending operation. Missing scopes can be
+explicitly retired with `unregister --keep-links`, which abandons MASK's ownership
+while preserving the existing content. See the
 [native qualification results](../development/readiness-acceptance.md#durable-macos-directory-identity).

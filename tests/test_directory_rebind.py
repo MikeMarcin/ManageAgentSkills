@@ -2,11 +2,15 @@
 import json
 import os
 import shutil
+import subprocess
 import sys
 import unittest
 
 import mask_core as c
-from tests.public_support import PublicFixture
+from tests.public_support import ENTRY, PublicFixture
+
+
+PRE_INHERITED_REBIND = '975c83ea66acd45d41476d962a4431ce0e76ce04'
 
 
 class DirectoryRebind(PublicFixture):
@@ -138,7 +142,6 @@ class DirectoryRebind(PublicFixture):
         self.assertEqual(actual, dict(override, identity=c.directory_identity(self.project)))
 
     def test_interrupted_controls_complete_or_rollback_without_new_authority(self):
-        from tests.public_support import ENTRY
         wrapper = self.base / 'interrupt.py'
         wrapper.write_text('import sys, os\n' + f'sys.path.insert(0, {str(ENTRY.parent)!r})\n' +
                            'import mask, mask_fs\n' +
@@ -220,3 +223,183 @@ class DirectoryRebind(PublicFixture):
         self.assertEqual(code, 0, text)
         self.assertEqual(text.count('[y/N]'), 1)
         self.assertTrue(self.machine('status', '--check')['ok'])
+
+
+class ReviewedRebindRecovery(PublicFixture):
+    volume = '12345678-1234-1234-1234-123456789abc'
+    other_volume = 'abcdef12-1234-1234-1234-123456789abc'
+
+    def setUp(self):
+        super().setUp()
+        self.entrypoint = self.base / 'rebind-fixture.py'
+        self.entrypoint.write_text(f"""
+import os, sys
+sys.path.insert(0, os.environ.get('MASK_FIXTURE_PROGRAM_ROOT', {str(ENTRY.parent)!r}))
+
+import mask, mask_core, mask_fs
+
+observe = mask_core.directory_identity
+
+def fixture_identity(path):
+    actual = observe(path)
+    result = dict(device=actual['device'] + int(os.environ['MASK_FIXTURE_DEVICE_SHIFT']), inode=actual['inode'])
+    volume = ({self.other_volume!r} if str(path) == os.environ.get('MASK_FIXTURE_OTHER_VOLUME_AT')
+              else os.environ['MASK_FIXTURE_VOLUME'])
+    if volume:
+        result['volume_uuid'] = volume
+    return result
+
+mask_core.directory_identity = fixture_identity
+if os.environ.get('MASK_FIXTURE_INTERRUPT'):
+    mask_fs.checkpoint = lambda label: os._exit(79) if label == 'rebind-control' else None
+raise SystemExit(mask.main())
+""")
+        self.observation = dict(MASK_FIXTURE_DEVICE_SHIFT='0', MASK_FIXTURE_VOLUME=self.volume)
+        self.assertTrue(self.machine('install', 'alpha', '--no-update')['ok'])
+
+    def environment(self, extra=None):
+        return super().environment(dict(getattr(self, 'observation', {}), **(extra or {})))
+
+    def approve(self, *args):
+        preview = self.machine(*args, '--dry-run')
+        self.assertTrue(preview['ok'], preview)
+        result = self.machine(*args, '--approve-plan', preview['data']['plan_hash'])
+        self.assertTrue(result['ok'], result)
+
+    def controls(self):
+        return {name: (self.home / name).read_bytes() for name in ('state.json', 'integration.json')}
+
+    def interrupt(self, preview, **env):
+        result = self.raw('register', '--rebind', '--approve-plan', preview['plan_hash'], '--json',
+                          env=dict(env, MASK_FIXTURE_INTERRUPT='1'))
+        self.assertEqual(result.returncode, 79, (result.stdout, result.stderr))
+        return self.home / 'pending.json'
+
+    def assert_recovery_refuses(self, pending, **env):
+        controls, journal = self.controls(), pending.read_bytes()
+        for mode in ('inspect', 'complete', 'rollback'):
+            with self.subTest(mode=mode):
+                run = self.raw('recover', '--' + mode, '--json', env=env)
+                self.assertEqual(run.returncode, 8, run.stdout)
+                self.assertEqual(run.stderr, '')
+                self.assertEqual(json.loads(run.stdout)['error']['code'], 'recovery.conflict')
+                self.assertEqual(self.controls(), controls)
+                self.assertEqual(pending.read_bytes(), journal)
+
+    def test_reviewed_fallback_recovers_when_the_known_uuid_returns(self):
+        self.approve('integration', 'approve', '--project', self.project)
+        before = self.controls()
+        self.observation.update(MASK_FIXTURE_DEVICE_SHIFT='1', MASK_FIXTURE_VOLUME='')
+        for mode in ('rollback', 'complete'):
+            with self.subTest(mode=mode):
+                result = self.machine('register', '--rebind', '--dry-run')
+                self.assertTrue(result['ok'], result)
+                preview = result['data']
+                self.assertIsNone(preview['observations'][str(self.project)]['volume_uuid'])
+                self.assertEqual(preview['rebind']['after']['volume_uuid'], self.volume)
+                self.assertTrue(preview['rebind']['after']['device_fallback'])
+                pending = self.interrupt(preview)
+                self.assertNotEqual(self.controls()['state.json'], before['state.json'])
+                self.assertEqual(self.controls()['integration.json'], before['integration.json'])
+                matching = {'MASK_FIXTURE_VOLUME': self.volume}
+                inspection = self.machine('recover', '--inspect', env=matching)
+                self.assertTrue(inspection['ok'], inspection)
+                journal = inspection['data']['pending']
+                self.assertEqual(journal['observations'], preview['observations'])
+                self.assert_recovery_refuses(pending, MASK_FIXTURE_VOLUME=self.other_volume)
+                self.assert_recovery_refuses(pending, MASK_FIXTURE_DEVICE_SHIFT='2', **matching)
+                recovered = self.machine('recover', '--' + mode, env=matching)
+                self.assertTrue(recovered['ok'], recovered)
+                self.assertFalse(pending.exists())
+                expected = before if mode == 'rollback' else {name: journal['after'][name].encode() for name in before}
+                self.assertEqual(self.controls(), expected)
+
+    def test_fallback_cannot_accept_a_previously_unknown_uuid_during_recovery(self):
+        self.assertTrue(self.machine('unregister')['ok'])
+        self.observation['MASK_FIXTURE_VOLUME'] = ''
+        self.assertTrue(self.machine('register')['ok'])
+        self.approve('integration', 'approve', '--project', self.project)
+        self.observation['MASK_FIXTURE_DEVICE_SHIFT'] = '1'
+        preview = self.machine('register', '--rebind', '--dry-run')['data']
+        self.assertNotIn('volume_uuid', preview['rebind']['before'])
+        pending = self.interrupt(preview)
+        self.assert_recovery_refuses(pending, MASK_FIXTURE_VOLUME=self.volume)
+        self.assertTrue(self.machine('recover', '--rollback')['ok'])
+        self.assertFalse(pending.exists())
+
+    def test_project_rebind_migrates_matching_ancestor_repository_boundaries(self):
+        self.git(self.project, 'remote', 'add', 'origin', str(self.upstream))
+        sibling = self.base / 'sibling'
+        self.git(self.base, 'clone', '-q', str(self.upstream), str(sibling))
+        fixtures = ((self.upstream, self.base), (self.source, self.base),
+                    (self.source, self.project), (self.upstream, self.personal))
+        for repository, boundary in fixtures:
+            self.approve('integration', 'approve', '--repository', repository, '--under', boundary)
+        self.assertTrue(self.machine('integration', 'inspect', '--project', self.project)['data']['approved'])
+        before = self.controls()
+        self.observation.update(MASK_FIXTURE_DEVICE_SHIFT='1', MASK_FIXTURE_VOLUME='')
+        self.assertFalse(self.machine('integration', 'inspect', '--project', self.project)['data']['approved'])
+        self.assertFalse(self.machine('integration', 'inspect', '--project', sibling)['data']['approved'])
+        result = self.machine('register', '--rebind', '--dry-run')
+        self.assertTrue(result['ok'], result)
+        preview = result['data']
+        self.assertEqual(self.controls(), before)
+        self.assertEqual(preview['files'], ['state.json', 'integration.json'])
+        self.assertEqual(set(preview['observations']), {str(self.project), str(self.base)})
+        self.assertNotEqual(preview['observations'][str(self.base)]['inode'], preview['observations'][str(self.project)]['inode'])
+        [change] = preview['repository_boundaries']
+        self.assertEqual((change['repository'], change['under']), (str(self.upstream), str(self.base)))
+        self.assertEqual(change['after'], dict(preview['observations'][str(self.base)],
+                                               volume_uuid=self.volume, device_fallback=True))
+        human = self.human('register', '--rebind', '--dry-run')
+        self.assertEqual(human.returncode, 0, human.stderr)
+        self.assertIn(str(self.upstream), human.stdout)
+        self.assertIn('other checkouts', human.stdout)
+        self.git(self.project, 'remote', 'set-url', 'origin', str(self.source))
+        stale = self.machine('register', '--rebind', '--approve-plan', preview['plan_hash'])
+        self.assertEqual(stale['error']['code'], 'plan.stale', stale)
+        self.assertEqual(self.controls(), before)
+        self.git(self.project, 'remote', 'set-url', 'origin', str(self.upstream))
+        pending = self.interrupt(preview)
+        self.assertEqual(self.controls()['integration.json'], before['integration.json'])
+        self.assert_recovery_refuses(pending, MASK_FIXTURE_OTHER_VOLUME_AT=str(self.base))
+        self.assertTrue(self.machine('recover', '--complete')['ok'])
+        self.assertFalse(pending.exists())
+        self.assertTrue(self.machine('integration', 'inspect', '--project', self.project)['data']['approved'])
+        self.assertTrue(self.machine('status', '--project', self.project, '--check')['ok'])
+        self.assertTrue(self.machine('integration', 'inspect', '--project', sibling)['data']['approved'])
+        previous = json.loads(before['integration.json'])['repositories']
+        updated = json.loads(self.controls()['integration.json'])['repositories']
+        self.assertEqual(updated, [dict(entry, identity=change['after'])
+                                  if entry['repository'] == change['repository'] and entry['under'] == change['under']
+                                  else entry for entry in previous])
+
+    def test_preexisting_v2_journal_recovers_its_original_boundary_edits(self):
+        revision = subprocess.run(['git', '-C', str(ENTRY.parent), 'cat-file', '-e', PRE_INHERITED_REBIND + '^{commit}'],
+                                  capture_output=True, timeout=10)
+        if revision.returncode:
+            self.skipTest('the pre-correction CLI revision is unavailable in this checkout')
+        archive, older = self.base / 'previous.tar', self.base / 'previous'
+        self.git(ENTRY.parent, 'archive', '--output', str(archive), PRE_INHERITED_REBIND)
+        shutil.unpack_archive(archive, older)
+        old_program = {'MASK_FIXTURE_PROGRAM_ROOT': str(older)}
+        self.git(self.project, 'remote', 'add', 'origin', str(self.upstream))
+        self.approve('integration', 'approve', '--repository', self.upstream, '--under', self.base)
+        self.approve('integration', 'approve', '--repository', self.source, '--under', self.project)
+        before = self.controls()
+        self.observation.update(MASK_FIXTURE_DEVICE_SHIFT='1', MASK_FIXTURE_VOLUME='')
+        preview = self.machine('register', '--rebind', '--dry-run', env=old_program)['data']
+        self.assertEqual(set(preview['observations']), {str(self.project)})
+        pending = self.interrupt(preview, **old_program)
+        self.observation['MASK_FIXTURE_VOLUME'] = self.volume
+        inspection = self.machine('recover', '--inspect')
+        self.assertTrue(inspection['ok'], inspection)
+        journal = inspection['data']['pending']
+        self.assertEqual(journal['schema_version'], 2)
+        self.assertNotIn('repository', journal)
+        self.assertTrue(self.machine('recover', '--complete')['ok'])
+        self.assertFalse(pending.exists())
+        self.assertEqual(self.controls(), {name: journal['after'][name].encode() for name in before})
+        self.observation['MASK_FIXTURE_VOLUME'] = ''
+        approval = self.machine('integration', 'inspect', '--project', self.project)['data']['approved']
+        self.assertFalse(approval)

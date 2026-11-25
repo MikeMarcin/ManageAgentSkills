@@ -79,6 +79,15 @@ def common_directory(root):
     return (root / name).resolve() if name else None
 
 
+def is_worktree_root(root):
+    top = c.git(root, 'rev-parse', '--show-toplevel', optional=True)
+    return top is not None and Path(top).resolve() == root
+
+
+def repository_boundaries(root, approval):
+    return [entry for entry in approval.get('repositories', ()) if root.is_relative_to(Path(entry['under']))]
+
+
 def authorized(root, approval):
     entry = approval['approvals'].get(str(root))
     if entry is not None:
@@ -89,8 +98,7 @@ def authorized(root, approval):
             return common_directory(root) == common and c.directory_matches(common, entry['common_identity'])
         return True
     # Common-directory authority is only for worktree roots, never nested paths.
-    top = c.git(root, 'rev-parse', '--show-toplevel', optional=True)
-    if top is None or Path(top).resolve() != root:
+    if not is_worktree_root(root):
         return False
     common = common_directory(root)
     for key, entry in approval['approvals'].items():
@@ -99,9 +107,8 @@ def authorized(root, approval):
                 and c.directory_matches(original, entry['identity']) and c.directory_matches(common, entry['common_identity'])
                 and common_directory(original) == common):
             return True
-    for entry in approval.get('repositories', []):
-        boundary = Path(entry['under'])
-        if root.is_relative_to(boundary) and c.directory_matches(boundary, entry['identity']):
+    for entry in repository_boundaries(root, approval):
+        if c.directory_matches(Path(entry['under']), entry['identity']):
             remote = c.git(root, 'remote', 'get-url', 'origin', optional=True)
             if remote is not None and repository_identity(remote) == entry['repository']:
                 return True

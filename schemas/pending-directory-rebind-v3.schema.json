@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:mask:pending:directory-rebind:v3",
+  "type": "object",
+  "required": ["schema_version", "operation", "root", "scope", "before", "after", "observations", "repository"],
+  "properties": {
+    "schema_version": {"const": 3},
+    "operation": {"const": "directory.rebind"},
+    "root": {"type": "string"},
+    "scope": {"enum": ["project", "user"]},
+    "before": {"$ref": "pending-directory-rebind-v2.schema.json#/$defs/controls"},
+    "after": {"$ref": "pending-directory-rebind-v2.schema.json#/$defs/controls"},
+    "observations": {"$ref": "pending-directory-rebind-v2.schema.json#/properties/observations"},
+    "repository": {"type": ["string", "null"]}
+  },
+  "additionalProperties": false
+}

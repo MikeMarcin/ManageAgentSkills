@@ -91,9 +91,13 @@ with a matching canonical root and scope migrate in the same transaction. The
 public descriptor, epoch, aliases, source permissions and revocation remain
 stable. See the [operator procedure](../guides/recovery.md#device-number-changes-after-restart).
 
-The `directory.rebind` v2 journal binds observations for each affected directory
-and exact before/after bytes for the fixed local controls. Recovery recomputes
-the permitted transition before restoring either side. The reader accepts
-historical v1 journals, including those created before fleet alias migration,
-and applies their original legacy identity transitions. Ordinary pinned journals
+The `directory.rebind` v3 journal binds directory observations, the matching
+approved repository when applicable, and exact before/after bytes for the
+fixed local controls. Repository boundaries use their own observations.
+Recovery derives the permitted transition from the journal evidence, then
+checks the live evidence separately before restoring either side. A previously
+known UUID can return during fallback recovery if the canonical path, device
+number and inode still match. The reader preserves the original boundary
+selection for v2 journals and the original legacy transition for v1 journals,
+including those created before fleet alias migration. Ordinary pinned journals
 preserve each binding with their existing workspace and ownership guards.

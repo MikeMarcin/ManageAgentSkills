@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 import mask_core as c
@@ -9,6 +10,17 @@ import mask_core as c
 LOCAL_CONTROLS = ('state.json', 'integration.json', 'integrations.json', 'selection-policy.json')
 FLEET_CONTROL = 'fleet/authority.json'
 FILES = (*LOCAL_CONTROLS, FLEET_CONTROL)
+JOURNAL_VERSION = 3
+
+
+@dataclass
+class RebindTransition:
+    after: dict[str, str | None]
+    observations: dict[Path, dict]
+    known_volumes: dict[Path, str]
+    repository: str | None
+    fleet_scopes: dict
+    repository_boundaries: list
 
 
 def fleet_transition(text, root, scope, rebound):
@@ -44,7 +56,26 @@ def fleet_transition(text, root, scope, rebound):
     return updated, changes
 
 
-def transition(before, root, scope, *, legacy=False):
+def approved_boundary_repository(root, scope, policy):
+    import mask_ensure as ensure
+
+    if scope == 'project' and policy is not None:
+        boundaries = ensure.repository_boundaries(root, policy)
+        if boundaries and ensure.is_worktree_root(root):
+            remote = c.git(root, 'remote', 'get-url', 'origin', optional=True)
+            if any(boundary['repository'] == remote for boundary in boundaries):
+                return remote
+    return None
+
+
+def observe(path, code, message, exit_code, **details):
+    try:
+        return c.directory_identity(path)
+    except (OSError, RuntimeError):
+        c.fail(code, message, exit_code, root=str(path), **details)
+
+
+def transition(before, root, scope, *, version=JOURNAL_VERSION, recorded=None):
     """Derive the only allowed registry/authority transition from validated bytes."""
     import mask_ensure as ensure
     import mask_integration as integration
@@ -62,12 +93,15 @@ def transition(before, root, scope, *, legacy=False):
     observations, known_volumes = {}, {}
 
     def rebound(path, expected, code=scope + '.identity_changed', **details):
-        """Check each binding against the same live observation of its directory."""
+        """Check every binding for this path against the same observation."""
         if path not in observations:
-            try:
-                observations[path] = c.directory_identity(path)
-            except (OSError, RuntimeError):
-                c.fail(code, 'Rebind requires the original canonical directory.', 4, root=str(path), **details)
+            if recorded is None:
+                observations[path] = observe(path, code, 'Rebind requires the original canonical directory.', 4, **details)
+            else:
+                evidence = recorded['observations'].get(str(path))
+                c.fields(evidence, ('device', 'inode', 'volume_uuid'), family='recovery')
+                observations[path] = c.validate_directory_identity(
+                    {key: value for key, value in evidence.items() if key != 'volume_uuid' or value is not None}, 'recovery')
         observed = observations[path]
         if observed['inode'] != expected['inode']:
             c.fail(code, 'Directory inode changed; rebind refuses a replacement.', 4, root=str(path), **details)
@@ -76,7 +110,7 @@ def transition(before, root, scope, *, legacy=False):
             known = known_volumes.setdefault(path, observed.get('volume_uuid', volume))
             if volume != known:
                 c.fail(code, 'Directory volume UUID conflicts with the recorded binding.', 4, root=str(path), **details)
-        if legacy:
+        if version == 1:
             if volume is not None:
                 c.fail('recovery.conflict', 'A legacy rebind journal cannot change durable identities.', 8)
             return {key: observed[key] for key in ('device', 'inode')}
@@ -99,9 +133,21 @@ def transition(before, root, scope, *, legacy=False):
             if ensure.common_directory(root) != common:
                 c.fail('integration.drift', 'Approved Git common directory changed.', 4)
             entry['common_identity'] = rebound(common, entry['common_identity'], 'integration.drift')
-    for boundary in policy.get('repositories', ()) if policy and not legacy else ():
-        if boundary['under'] == str(root):
-            boundary['identity'] = rebound(root, boundary['identity'], 'integration.drift')
+    repository, boundaries, boundary_changes = None, [], []
+    if policy and version == 2:
+        # Version 2 reviewed only exact-root approvals, regardless of origin.
+        boundaries = [entry for entry in policy.get('repositories', ()) if entry['under'] == str(root)]
+    if version == JOURNAL_VERSION:
+        repository = (recorded['repository'] if recorded is not None
+                      else approved_boundary_repository(root, scope, policy))
+        if repository is not None and policy and scope == 'project':
+            boundaries = [entry for entry in ensure.repository_boundaries(root, policy) if entry['repository'] == repository]
+    for boundary in boundaries:
+        path = Path(boundary['under'])
+        previous = boundary['identity']
+        boundary['identity'] = current = rebound(path, previous, 'integration.drift')
+        if previous != current:
+            boundary_changes.append(dict(repository=boundary['repository'], under=str(path), before=previous, after=current))
     ownership = models['integrations.json']
     for installed in ownership['installations'].values() if ownership else ():
         if installed['root'] != str(root):
@@ -114,7 +160,7 @@ def transition(before, root, scope, *, legacy=False):
     local = models['selection-policy.json']
     for override in local['overrides'] if local else ():
         if override['root'] == str(root):
-            if legacy and override['identity'] != original:
+            if version == 1 and override['identity'] != original:
                 c.fail('selection_policy.invalid', 'Override differs from registered identity.', 4)
             override['identity'] = rebound(root, override['identity'], 'selection_policy.invalid')
     for name, value in models.items():
@@ -122,7 +168,7 @@ def transition(before, root, scope, *, legacy=False):
             if name == 'state.json':
                 value['generation'] += 1
             after[name] = c.text_json(value)
-    return after, fleet_changes, observations
+    return RebindTransition(after, observations, known_volumes, repository, fleet_changes, boundary_changes)
 
 
 def read_controls(home, files=FILES):
@@ -152,22 +198,53 @@ def check_links(root, record):
                 c.fail('target.drift', 'Owned link changed; rebind refuses it.', 4, path=str(leaf))
 
 
+def validate_live_observations(candidate):
+    for path, reviewed in candidate.observations.items():
+        live = observe(path, 'recovery.conflict', 'The reviewed canonical directory is unavailable.', 8)
+        reviewed_uuid, live_uuid = reviewed.get('volume_uuid'), live.get('volume_uuid')
+        # A returning UUID must already be known. Replay still writes the exact reviewed snapshots.
+        volume_matches = live_uuid == reviewed_uuid or (
+            reviewed_uuid is None and live_uuid == candidate.known_volumes.get(path))
+        if not volume_matches or any(live[key] != reviewed[key] for key in ('device', 'inode')):
+            c.fail('recovery.conflict', 'Directory evidence differs from the reviewed rebind.', 8, root=str(path))
+
+
 def validate_pending(pending, home):
-    c.fields(pending, ('schema_version', 'operation', 'root', 'scope', 'before', 'after'), ('observations',), 'recovery', versions=(1, 2))
-    if pending['operation'] != 'directory.rebind' or pending['scope'] not in ('project', 'user'):
+    c.fields(pending, ('schema_version', 'operation', 'root', 'scope', 'before', 'after'),
+             ('observations', 'repository'), 'recovery', versions=(1, 2, JOURNAL_VERSION))
+    if (pending['operation'] != 'directory.rebind' or pending['scope'] not in ('project', 'user')
+            or not isinstance(pending['root'], str)):
         c.fail('recovery.conflict', 'Invalid directory rebind intent.', 8)
     root = Path(pending['root'])
     if not root.is_absolute() or str(root) != pending['root']:
         c.fail('recovery.conflict', 'Noncanonical rebind root.', 8)
-    legacy = pending['schema_version'] == 1
+    version = pending['schema_version']
+    legacy = version == 1
     for side in ('before', 'after'):
         c.fields(pending[side], LOCAL_CONTROLS if legacy else FILES,
                  (FLEET_CONTROL,) if legacy else (), family='recovery', versions=())
-    if pending['before'].keys() != pending['after'].keys() or ('observations' in pending) == legacy:
+    if (pending['before'].keys() != pending['after'].keys()
+            or (not legacy and not isinstance(pending.get('observations'), dict))
+            or (legacy and 'observations' in pending)
+            or ('repository' in pending) != (version == JOURNAL_VERSION)):
         c.fail('recovery.conflict', 'Inconsistent rebind journal controls or observations.', 8)
-    after, _, observations = transition(pending['before'], root, pending['scope'], legacy=legacy)
-    if after != pending['after'] or not legacy and pending['observations'] != public_observations(observations):
+    before, scope = pending['before'], pending['scope']
+    try:
+        candidate = transition(before, root, scope, version=version, recorded=None if legacy else pending)
+    except c.MaskError as error:
+        if legacy or error.exit_code == 8:
+            raise
+        c.fail('recovery.conflict', str(error), 8, **error.details)
+    if (candidate.after != pending['after']
+            or not legacy and pending['observations'] != public_observations(candidate.observations)):
         c.fail('recovery.conflict', 'Directory rebind changes unrelated controls.', 8)
+    if not legacy:
+        validate_live_observations(candidate)
+    if version == JOURNAL_VERSION:
+        text = before['integration.json']
+        policy = c.parse_json(text, 'integration') if text else None
+        if approved_boundary_repository(root, scope, policy) != candidate.repository:
+            c.fail('recovery.conflict', 'The reviewed repository approval no longer matches the checkout origin.', 8, root=str(root))
     record = c.consumer_records(c.state(c.parse_json(pending['before']['state.json'])))[str(root)]
     check_links(root, record)
     # Older journals contain only the registration and integration controls.
@@ -214,19 +291,22 @@ def rebind(args, output, home):
         root = Path(record['root'])
     else:
         root = c.project_root(getattr(args, 'project', None), registered=state['projects'])
-    after, fleet_changes, observations = transition(before, root, scope)
+    candidate = transition(before, root, scope)
+    after = candidate.after
     record = c.consumer_records(state)[str(root)]
     check_links(root, record)
-    observed = public_observations(observations)
-    pending = dict(schema_version=2, operation='directory.rebind', root=str(root), scope=scope,
-                   before=before, after=after, observations=observed)
+    observed = public_observations(candidate.observations)
+    pending = dict(schema_version=JOURNAL_VERSION, operation='directory.rebind', root=str(root), scope=scope,
+                   before=before, after=after, observations=observed, repository=candidate.repository)
     plan_hash = c.digest(pending)
     updated = c.consumer_records(c.state(c.parse_json(after['state.json'], 'state')))[str(root)]['root_identity']
     output['data'] = dict(root=str(root), scope=scope, rebind=dict(before=record['root_identity'], after=updated),
                           observations=observed, plan_hash=plan_hash,
                           files=[name for name in FILES if before[name] != after[name]])
-    if fleet_changes:
-        output['data']['fleet_scopes'] = fleet_changes
+    if candidate.fleet_scopes:
+        output['data']['fleet_scopes'] = candidate.fleet_scopes
+    if candidate.repository_boundaries:
+        output['data']['repository_boundaries'] = candidate.repository_boundaries
     output['would_change'] = before != after
     output['actions'] = [dict(kind='directory.rebind', path=str(root), status='planned')] if before != after else []
     if getattr(args, 'expect_plan_hash', plan_hash) != plan_hash:
@@ -241,8 +321,10 @@ def rebind(args, output, home):
         for path, evidence in observed.items():
             uuid = evidence['volume_uuid'] or 'unavailable (device and inode only)'
             detail += f"{present.clean(path)}: volume UUID {uuid}, device {evidence['device']}, inode {evidence['inode']}\n"
-        if fleet_changes:
-            detail += f"{FLEET_CONTROL} scopes: {', '.join(sorted(fleet_changes))}\n"
+        if candidate.fleet_scopes:
+            detail += f"{FLEET_CONTROL} scopes: {', '.join(sorted(candidate.fleet_scopes))}\n"
+        for line in present.rebind_repository_boundaries(output['data']):
+            detail += line + '\n'
         if not consent.ask(proposal, detail):
             c.fail('confirmation.declined', 'Rebind declined; controls were preserved.', 4)
     with c.writer_lock(home):
@@ -250,8 +332,7 @@ def rebind(args, output, home):
             c.fail('recovery.required', 'Recover the pending operation first.', 8)
         if read_controls(home) != before:
             c.fail('plan.stale', 'Rebind changed during review; nothing applied.', 4)
-        validated_after, _, current = transition(before, root, scope)
-        if validated_after != after or public_observations(current) != observed:
+        if transition(before, root, scope) != candidate:
             c.fail('plan.stale', 'Rebind changed during review; nothing applied.', 4)
         check_links(root, record)
         c.atomic_text(home / 'pending.json', c.text_json(pending), None)

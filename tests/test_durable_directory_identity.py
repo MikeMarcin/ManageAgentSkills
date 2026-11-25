@@ -384,7 +384,7 @@ class NativeLegacyIdentityTests(NativeIdentityFixture):
         before = self.controls()
         self.interrupted(args, preview['plan_hash'], 'rebind-control')
         pending = self.device_cli('recover', '--inspect')['data']['pending']
-        self.assertEqual(pending['schema_version'], 2)
+        self.assertEqual(pending['schema_version'], 3)
         self.assertEqual(pending['observations'], preview['observations'])
         if rollback:
             self.assertTrue(self.device_cli('recover', '--rollback')['changed'])
@@ -444,7 +444,7 @@ class NativeLegacyIdentityTests(NativeIdentityFixture):
         for scope, root, selection in self.scopes:
             self.assert_durable_migration(scope, root, selection, rollback=(scope == 'project'))
         self.assert_binding_unchanged(binding)
-        print('v2 migration updated all four aliases, refused stale approval, completed and rolled back interrupted writes', flush=True)
+        print('reviewed migration updated all four aliases, refused stale approval, completed and rolled back interrupted writes', flush=True)
 
         self.first_slot('A')
         returned = self.observation('migrated A renumbered again')

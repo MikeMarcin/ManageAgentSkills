@@ -19,6 +19,9 @@
     },
     {
       "$ref": "pending-directory-rebind-v2.schema.json"
+    },
+    {
+      "$ref": "pending-directory-rebind-v3.schema.json"
     }
   ]
 }

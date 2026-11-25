@@ -50,6 +50,13 @@ Use `mask register --project PATH --rebind --dry-run --json` or `mask register -
 
 Preserve the device's public authority descriptor, epoch, controller enrollment, actions, source permissions and scope aliases. Keep physical identity local to the device. A revoked grant stays revoked. Readers, persisted schemas and recovery must handle pre-upgrade records and pending journals through MASK's existing schema-update procedure. [Recovery guide](../guides/recovery.md#device-number-changes-after-restart) · [Schema updates](../guides/installation.md)
 
+For a Git worktree, applicable repository approvals cover its exact `origin`
+under a containing boundary. Observe each boundary independently and show the
+approval changes and their effect on other checkouts of that repository in the
+review. During recovery of a reviewed fallback, use the recorded observations
+to derive the exact control snapshots. A returning, previously recorded UUID
+permits replay only at the reviewed canonical path, device number and inode.
+
 ## Native verification procedure
 
 1. In a temporary directory on macOS, create two independent images with `hdiutil create -size 128m -fs APFS -volname NAME IMAGE.dmg`. Attach A with `hdiutil attach -nobrowse -mountpoint MOUNT IMAGE.dmg`. Create the project and personal directories inside it. Keep disposable MASK controller and device homes outside both images.
