@@ -2,7 +2,7 @@
 schema: "implement-rfc.card.v1"
 id: "MASK-0154"
 title: "Implement durable macOS identity for registered scopes"
-status: "Ready"
+status: "In Progress"
 rfcs: ["RFC-MASK-0027"]
 depends_on: ["MASK-0152"]
 closeout_for: ["RFC-MASK-0027"]
