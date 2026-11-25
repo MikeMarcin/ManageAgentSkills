@@ -2,10 +2,11 @@
 schema: "implement-rfc.card.v1"
 id: "MASK-0152"
 title: "Carry a reviewed directory rebind into the fleet scope binding"
-status: "In Progress"
+status: "Done"
 rfcs: []
 depends_on: []
 metadata: {"requested":"2026-11-10","origin":"Field report on macOS, MASK 0.3.0, following MASK-0115","milestone_plan":{"id":"fleet-scope-identity-rebind","path":"docs/rfcs/plans/fleet-scope-identity-rebind/milestone-plan.json"}}
+acceptance: [{"criterion":"AC1","outcome":"pass","revision":"798415c3604fd6eeb51c9e93d0cd92ecbf6608b3","evidence":{"kind":"artifact","path":"docs/rfcs/plans/fleet-scope-identity-rebind/CHECKPOINT.md","detail":"Both archived baseline CLI programs ran against an enrolled fixture. An approved same-inode device-number rebind changed only state.json. The fleet preview went from user.identity_changed to fleet.scope_changed."}},{"criterion":"AC2","outcome":"pass","revision":"798415c3604fd6eeb51c9e93d0cd92ecbf6608b3","evidence":{"kind":"artifact","path":"docs/rfcs/plans/fleet-scope-identity-rebind/CHECKPOINT.md","detail":"Signed public fleet upgrade preview recovered both the fresh project case and already-rebound personal case. Device descriptor and controller binding stayed byte-for-byte or value identical, as applicable."}},{"criterion":"AC3","outcome":"pass","revision":"798415c3604fd6eeb51c9e93d0cd92ecbf6608b3","evidence":{"kind":"artifact","path":"docs/rfcs/plans/fleet-scope-identity-rebind/CHECKPOINT.md","detail":"A directory replaced at the same canonical path and registered locally was still blocked by the preexisting fleet inode. Rebind and fleet upgrade both refused fleet.scope_changed."}},{"criterion":"AC4","outcome":"pass","revision":"798415c3604fd6eeb51c9e93d0cd92ecbf6608b3","evidence":{"kind":"artifact","path":"docs/rfcs/plans/fleet-scope-identity-rebind/CHECKPOINT.md","detail":"Public preview reported fleet/authority.json and named aliases with old/new identities. A changed authority snapshot refused plan.stale. Interrupted completion and rollback restored the selected exact bytes. Authority drift or journal grant changes refused recovery."}},{"criterion":"AC5","outcome":"pass","revision":"798415c3604fd6eeb51c9e93d0cd92ecbf6608b3","evidence":{"kind":"artifact","path":"docs/rfcs/plans/fleet-scope-identity-rebind/CHECKPOINT.md","detail":"The state-and-recovery architecture, CLI contract and recovery guide document the device-local procedure and the already-rebound case."}}]
 ---
 
 # MASK-0152: Carry a reviewed directory rebind into the fleet scope binding
