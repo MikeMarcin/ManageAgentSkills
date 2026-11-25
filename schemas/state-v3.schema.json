@@ -36,22 +36,7 @@
                 "type": "string"
               },
               "root_identity": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": [
-                  "device",
-                  "inode"
-                ],
-                "properties": {
-                  "device": {
-                    "type": "integer",
-                    "minimum": 0
-                  },
-                  "inode": {
-                    "type": "integer",
-                    "minimum": 0
-                  }
-                }
+                "$ref": "directory-identity.schema.json"
               },
               "last_manifest": {
                 "$ref": "project-v2.schema.json"
@@ -142,22 +127,7 @@
                 "type": "string"
               },
               "root_identity": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": [
-                  "device",
-                  "inode"
-                ],
-                "properties": {
-                  "device": {
-                    "type": "integer",
-                    "minimum": 0
-                  },
-                  "inode": {
-                    "type": "integer",
-                    "minimum": 0
-                  }
-                }
+                "$ref": "directory-identity.schema.json"
               },
               "last_manifest": {
                 "$ref": "project-v2.schema.json"
@@ -246,13 +216,27 @@
                 "maxProperties": 63,
                 "additionalProperties": {
                   "type": "object",
-                  "required": ["revision", "declaration", "lock"],
+                  "required": [
+                    "revision",
+                    "declaration",
+                    "lock"
+                  ],
                   "additionalProperties": false,
                   "properties": {
-                    "revision": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
-                    "declaration": {"$ref": "project-v2.schema.json"},
-                    "lock": {"$ref": "lock-v1.schema.json"},
-                    "fleet_controller": {"type": "string", "pattern": "^[0-9a-f]{32}$"}
+                    "revision": {
+                      "type": "string",
+                      "pattern": "^sha256:[0-9a-f]{64}$"
+                    },
+                    "declaration": {
+                      "$ref": "project-v2.schema.json"
+                    },
+                    "lock": {
+                      "$ref": "lock-v1.schema.json"
+                    },
+                    "fleet_controller": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{32}$"
+                    }
                   }
                 }
               },

@@ -106,7 +106,7 @@ def metadata_supported(home, row, payload=None, *, config=None, verified=None):
     return value
 
 
-def effective_selection(home, declaration, resolved, config, *, root, scope, payload_views=None, policy_value=None, devs=None, profiles=None):
+def effective_selection(home, declaration, resolved, config, *, root, scope, payload_views=None, policy_value=None, devs=None, profiles=None, physical_identity=None):
     import mask_selection as selection
     from mask_profiles import layers
     policy_value = selection.read_policy(home)[0] if policy_value is None else selection.policy(policy_value)
@@ -127,20 +127,22 @@ def effective_selection(home, declaration, resolved, config, *, root, scope, pay
             else:
                 metadata[exact] = metadata_supported(home, row, (payload_views or {}).get(exact), config=config, verified=verified)
     evaluated = selection.evaluate(contributions, metadata, facts=facts, enabled_agents=policy_value['enabled_agents'], scope=scope,
-                                   root=str(root), identity=c.identity(root), overrides=policy_value['overrides'])
+                                   root=str(root), identity=physical_identity if physical_identity is not None else c.directory_identity(root),
+                                   overrides=policy_value['overrides'])
     for outcome in evaluated['outcomes']:
         outcome['target_verified'] = verified.get(outcome['coordinate'], False)
     return evaluated
 
 
-def expected_links(home, declaration, resolved, config, payload_views=None, *, root=None, scope='project', policy_value=None, devs=None, outcomes=None, profiles=None):
+def expected_links(home, declaration, resolved, config, payload_views=None, *, root=None, scope='project', policy_value=None, devs=None, outcomes=None, profiles=None, physical_identity=None):
     import mask_store as store
     import mask_fs as fs
     r.approved(declaration, config)
     for receipt in (profiles or {}).values():
         r.approved(receipt['declaration'], config)
     evaluated = effective_selection(home, declaration, resolved, config, root=root or home, scope=scope,
-                                    payload_views=payload_views, policy_value=policy_value, devs=devs, profiles=profiles)
+                                    payload_views=payload_views, policy_value=policy_value, devs=devs, profiles=profiles,
+                                    physical_identity=physical_identity)
     if outcomes is not None:
         outcomes.extend(evaluated['outcomes'])
     import mask_selection as selection
@@ -256,7 +258,15 @@ def observe(roots, state, home, *, user_root=None, blockers=None):
     observations = []
     for root in roots:
         try:
-            observations.append(readiness.workspace_observation(root, scope='user' if root == user_root else c.consumer_scope(state, root), home=home))
+            scope = 'user' if root == user_root else c.consumer_scope(state, root)
+            record = c.consumer_records(state).get(str(root))
+            observed = readiness.workspace_observation(root, scope=scope, home=home)
+            if record:
+                binding = record['root_identity']
+                if not c.identity_matches(binding, observed['identity']):
+                    c.fail(scope + '.identity_changed', 'Registered directory identity changed.', 4, root=str(root))
+                observed['identity'] = binding
+            observations.append(observed)
         except c.MaskError as error:
             if blockers is None:
                 raise
@@ -323,6 +333,7 @@ def check_observations(pending, home):
         if not root.is_dir() or root.resolve() != root:
             c.fail('recovery.conflict', 'Pinned consumer root changed.', 8)
         actual = readiness.workspace_observation(root, scope=expected.get('scope', 'project'), home=home)
+        readiness.align_workspace_identities(expected, actual)
         if frozen:
             # These outputs were generated from exact inputs and immutable locks,
             # not the checkout's HEAD or staging state. All other guards still apply.
@@ -358,6 +369,7 @@ def validate_observations(pending, home):
         readiness.validate_policy(c.parse_json(value['policy_text'], 'integration'))
     for item in value['workspaces']:
         c.fields(item, ('root', 'identity', 'head', 'git_dir', 'git_identity', 'index', 'unsafe', 'manifest'), ('scope', 'lock'), 'recovery')
+        readiness.validate_workspace_identities(item)
         state = pending['before_state'] if item['root'] in c.consumer_records(pending['before_state']) else pending['after_state']
         if item.get('scope', 'project') != c.consumer_scope(state, item['root']) or item['identity'] != c.consumer_records(state)[item['root']]['root_identity']:
             c.fail('recovery.conflict', 'Pinned observation ownership differs.', 8)
@@ -399,7 +411,7 @@ def selected_consumers(args, state, home):
     requested = getattr(args, 'project', getattr(args, 'path', None))
     result = []
     try:
-        result.append((c.project_root(requested), 'project'))
+        result.append((c.project_root(requested, registered=state['projects']), 'project'))
     except c.MaskError as error:
         if command != 'ensure' or error.code not in ('manifest.missing', 'project.not_found'):
             raise

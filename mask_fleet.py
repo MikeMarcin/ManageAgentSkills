@@ -355,10 +355,7 @@ def authority(value, *, local=False):
 def local_authority(value):
     authority(value, local=True)
     for scope in value['scopes'].values():
-        observed = scope.get('root_identity')
-        c.fields(observed, ('device', 'inode'), family='fleet')
-        if any(type(part) is not int or not 0 <= part < 2 ** 128 for part in observed.values()):
-            invalid('Invalid enrolled physical scope identity.')
+        c.validate_directory_identity(scope.get('root_identity'), 'fleet')
     return value
 
 
@@ -375,13 +372,17 @@ def public_authority(value):
                                for alias, scope in value['scopes'].items()})
 
 
-def local_scope(scope, state):
+def registered_scope(scope, state):
     root = Path(scope['root'])
     record = c.consumer_records(state).get(str(root))
     if record is None or c.consumer_scope(state, root) != scope['scope']:
         c.fail('fleet.scope_unregistered', 'The authorized root must be a locally registered consumer.', 4)
-    c.registered_root(root, record, scope['scope'])
-    if scope.get('root_identity', record['root_identity']) != record['root_identity']:
+    return root, record, c.registered_root(root, record, scope['scope'])
+
+
+def local_scope(scope, state):
+    root, record, observed = registered_scope(scope, state)
+    if not c.identity_matches(scope['root_identity'], observed):
         c.fail('fleet.scope_changed', 'The enrolled consumer directory identity changed.', 4)
     return root, record
 
@@ -397,7 +398,7 @@ def bind_authority(home, proposed):
     for alias, scope in proposed['scopes'].items():
         if 'root_identity' in scope:
             invalid('MASK observes the physical scope identity during authorization.')
-        root, record = local_scope(scope, state)
+        root, _, observed = registered_scope(scope, state)
         if scope.get('rollout'):
             if root in rollout_roots:
                 invalid('Each physical consumer may have only one rollout scope alias.')
@@ -410,7 +411,7 @@ def bind_authority(home, proposed):
             approved = sources.selected(config, name)
             if sources.repository(approved['repository']) != grant['repository']:
                 c.fail('fleet.source_denied', 'The fleet source must match a locally approved repository.', 4)
-        scopes[alias] = dict(scope, root=str(root), root_identity=record['root_identity'])
+        scopes[alias] = dict(scope, root=str(root), root_identity=observed)
     return dict(proposed, scopes=scopes)
 
 

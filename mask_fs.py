@@ -70,17 +70,20 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
         try:
             if record is None and key not in register:
                 c.fail(scope + '.not_registered', 'Consumer is not registered.', 4, root=key)
-            if key in register:
-                c.registration_safe(root, home, state, scope)
             if key in unregister and keep_links:
                 c.set_consumer(after, root, None, scope)
                 actions.extend(dict(kind='link.abandon', status='planned', path=str(root / rel)) for rel in record['links'])
                 observations.append(dict(root=key, scope=scope, abandoned=record))
                 continue
             if record:
-                c.registered_root(root, record, scope)
+                observed_identity = c.registered_root(root, record, scope)
             elif not root.is_dir():
                 c.fail('project.unavailable', 'Project is unavailable.', 4, root=key)
+            else:
+                observed_identity = c.directory_identity(root)
+            if key in register:
+                c.registration_safe(root, home, state, scope)
+            binding = record['root_identity'] if record else observed_identity
             before_text = c.read_text(manifest_path, 'manifest', missing=key in inactive or key in proposals)
             if key in inactive:
                 if before_text is not None or record is None:
@@ -107,7 +110,7 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
             if devs and operation in ('apply', 'upgrade', 'ensure'):
                 c.fail('dev_link.active', 'Explicit dev-link is unpinned; use skill dev-link --to-pinned before ordinary reconciliation.', 4)
             if key not in unregister and key not in inactive:
-                expected = pinned.expected_links(home, desired, locked, config, payload_views, root=root, scope=scope, policy_value=policy_value, devs=devs, outcomes=outcomes, profiles=profiles)
+                expected = pinned.expected_links(home, desired, locked, config, payload_views, root=root, scope=scope, policy_value=policy_value, devs=devs, outcomes=outcomes, profiles=profiles, physical_identity=observed_identity)
                 for link in expected.values():
                     dev = devs.get(resolve.coordinate(link['resolution']))
                     if dev is not None:
@@ -115,7 +118,7 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
                         pinned.observe_dev(dev, config)
                         link['dev'] = dev
                         link['link_text'] = creation_link_text(pinned.target(link, config, home))
-            next_record = dict(root=key, root_identity=c.identity(root), mode='pinned', last_manifest=desired,
+            next_record = dict(root=key, root_identity=binding, mode='pinned', last_manifest=desired,
                                last_manifest_digest=resolve.selection_digest(desired), last_source_revision=None,
                                last_lock=locked, links={})
             if profiles:
@@ -203,7 +206,7 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
                 owned = next_record['links'].get(relative)
                 if outcome['root'] == key and outcome['status'] == 'selected' and outcome.get('target_verified', False) and owned is not None and link_value(root / relative) == dict(type='symlink', link_text=owned['link_text']):
                     outcome['status'] = 'deployed'
-            observations.append(dict(root=key, scope=scope, identity=c.identity(root), manifest=desired, manifest_path=str(manifest_path), manifest_bytes=c.digest(before_text.encode()) if before_text is not None else None, leaves=leaves))
+            observations.append(dict(root=key, scope=scope, identity=binding, manifest=desired, manifest_path=str(manifest_path), manifest_bytes=c.digest(before_text.encode()) if before_text is not None else None, leaves=leaves))
             c.set_consumer(after, root, None if key in unregister else next_record, scope)
         except c.MaskError as error:
             blockers.append(error.as_dict())
@@ -444,8 +447,11 @@ def validate_pending(pending, home):
     elif before['launchers'] != after['launchers']:
         c.fail('recovery.conflict', 'Link operations cannot change launcher ownership.', 8)
     for root in before_records.keys() | after_records.keys():
-        if root in before_records and root in after_records and c.consumer_scope(before, root) != c.consumer_scope(after, root):
-            c.fail('recovery.conflict', 'A journal cannot change a consumer scope.', 8)
+        if root in before_records and root in after_records:
+            if c.consumer_scope(before, root) != c.consumer_scope(after, root):
+                c.fail('recovery.conflict', 'A journal cannot change a consumer scope.', 8)
+            if before_records[root]['root_identity'] != after_records[root]['root_identity']:
+                c.fail('recovery.conflict', 'An ordinary journal cannot change registered directory identity.', 8)
         if root not in selected and before_records.get(root) != after_records.get(root):
             c.fail('recovery.conflict', 'Pending state changes an unselected project.', 8)
     previous_user, next_user = before.get('user') or {}, after.get('user') or {}

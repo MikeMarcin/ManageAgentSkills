@@ -136,6 +136,10 @@ def restore(args, output, home, *, registering=False):
         consumers = [(root, scope)]
     else:
         consumers = [(root, c.consumer_scope(state, root)) for root in mask.selected_roots(args, state)]
+    records = c.consumer_records(state)
+    for root, scope in consumers:
+        if str(root) in records:
+            c.registered_root(root, records[str(root)], scope)
     roots = [root for root, _ in consumers]
     before = pinned.snapshot(home, consumers)
     declarations, locks, views = {}, {}, {}

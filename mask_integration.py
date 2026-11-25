@@ -49,15 +49,13 @@ def validate_record(root, record):
         if not isinstance(record[key], str) or not Path(record[key]).is_absolute() or any(ch in record[key] for ch in '\0\r\n'):
             c.fail('integration.invalid', 'Invalid integration path.')
     for key in ('identity', 'common_identity'):
-        c.fields(record[key], ('device', 'inode'), family='integration')
-        if any(type(value) is not int for value in record[key].values()):
-            c.fail('integration.invalid', 'Invalid integration identity.')
+        c.validate_directory_identity(record[key], 'integration')
 
 
 def check_record(record):
     root, common = Path(record['root']), Path(record['common'])
     for path, expected in ((root, record['identity']), (common, record['common_identity'])):
-        if not path.is_dir() or path.resolve() != path or c.identity(path) != expected:
+        if not c.directory_matches(path, expected):
             c.fail('integration.drift', 'Integration root identity changed.', 4)
     if record['mode'] in adapters.BY_ID:
         return
@@ -206,7 +204,7 @@ def dispatch(args, output, home):
     key = str(root) + ('::' + agent if agent else '')
     previous = before['installations'].get(key)
     enable = args.command == 'integration.enable'
-    record = previous or dict(root=str(root), identity=c.identity(root), common=str(common), common_identity=c.identity(common),
+    record = previous or dict(root=str(root), identity=c.directory_identity(root), common=str(common), common_identity=c.directory_identity(common),
                               mode=agent or ('named' if named_hooks(root) else 'directory'), interpreter=str(Path(sys.executable).resolve()),
                               program=str(Path(__file__).resolve().parent), home=str(home))
     if project is None:

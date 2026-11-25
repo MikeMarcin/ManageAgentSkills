@@ -44,7 +44,7 @@ def stored_metadata(home, row, counts):
     return value
 
 
-def decisions(home, contributions, record, scope, policy, counts, identifier=None):
+def decisions(home, contributions, record, scope, policy, counts, identifier=None, *, observed_identity):
     """Read metadata only for the queried skill and potential invocation-name conflicts."""
     if identifier is not None:
         narrowed = []
@@ -70,7 +70,7 @@ def decisions(home, contributions, record, scope, policy, counts, identifier=Non
                     metadata[key] = stored_metadata(home, row, counts)
         evaluated = selection.evaluate(contributions, metadata, facts=facts,
                                        enabled_agents=policy['enabled_agents'], scope=scope, root=record['root'],
-                                       identity=record['root_identity'], overrides=policy['overrides'])
+                                       identity=observed_identity, overrides=policy['overrides'])
     except c.MaskError:
         return {}, {}
     precedence = ('not_applicable', 'excluded_by_metadata', 'selected', 'overridden', 'blocked')
@@ -127,7 +127,11 @@ def dispatch(args, output, home):
         roots = [state['user']['root']]
     else:
         requested = getattr(args, 'project', None)
-        root = Path(requested).expanduser().resolve() if requested else c.project_root()
+        if requested:
+            path = Path(requested).expanduser().absolute()
+            root = path if str(path) in state['projects'] else path.resolve()
+        else:
+            root = c.project_root()
         if str(root) not in records:
             c.fail('project.not_registered', 'Inventory requires a registered consumer.', 4)
         roots = [str(root)]
@@ -148,7 +152,7 @@ def dispatch(args, output, home):
         consumers.append(consumer)
         declaration, resolved = r.selection(record['last_manifest']), r.lock(record['last_lock'])
         try:
-            c.registered_root(root, record, scope)
+            observed_identity = c.registered_root(root, record, scope)
         except c.MaskError as error:
             consumer.update(available=False, error=error.as_dict())
         else:
@@ -197,7 +201,8 @@ def dispatch(args, output, home):
                 except c.MaskError as error:
                     consumer.setdefault('discovery_errors', []).append(error.as_dict())
         live = consumer['declaration_basis'] == 'live_declaration' and policy is not None
-        decided, desired = decisions(home, contributions, record, scope, policy, counts, identifier) if live else ({}, {})
+        decided, desired = decisions(home, contributions, record, scope, policy, counts, identifier,
+                                     observed_identity=observed_identity) if live else ({}, {})
         devs = record.get('dev_links', {})
         for (relative, coordinate), (agent, origin) in sorted(entries.items(), key=lambda item: (item[0][0], item[0][1] or '')):
             if inverse and coordinate != args.id or getattr(args, 'agent', None) not in (None, agent):

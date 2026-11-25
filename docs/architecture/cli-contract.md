@@ -35,11 +35,14 @@ or all personal skills with `--user`. Bare `mask` is `status`.
 
 `register` creates an empty declaration when necessary, enrolls the selected root,
 restores existing locked versions and completes declared setup. A fresh worktree
-needs only `mask register`. `register --rebind` is a separate reviewed recovery task
-for a canonical directory whose inode matches but device number changed. It
-updates existing identity records, including matching device-local fleet bindings,
-then ends. See [recovery](../guides/recovery.md#device-number-changes-after-restart). Missing lock bindings are resolved without moving
-already locked selections. `install` can enroll a checkout automatically.
+needs only `mask register`. Durable macOS registrations and grants remain valid
+across a device-number change when the canonical path, inode and volume UUID
+match. `register --rebind` reviews legacy migration or temporary UUID
+unavailability for an existing directory. Its preview lists the observations,
+controls and matching fleet aliases. See the
+[recovery procedure](../guides/recovery.md#device-number-changes-after-restart).
+Missing lock bindings are resolved without moving already locked selections.
+`install` can enroll a checkout automatically.
 
 `install` and `uninstall` change membership incrementally and reconcile deployment.
 `unregister` removes unchanged managed deployment and registration while retaining

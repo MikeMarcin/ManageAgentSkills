@@ -22,15 +22,19 @@ class DirectoryRebind(PublicFixture):
         path = self.home / 'state.json'
         state = json.loads(path.read_text())
         record = state['user'] if user else state['projects'][str(self.project)]
-        record['root_identity']['device'] += 1
+        record['root_identity'] = self.renumbered(record['root_identity'])
         path.write_text(c.text_json(state))
         if not user:
             path = self.home / 'integration.json'
             policy = json.loads(path.read_text())
             entry = policy['approvals'][str(self.project)]
-            entry['identity']['device'] += 1
-            entry['common_identity']['device'] += 1
+            for key in ('identity', 'common_identity'):
+                entry[key] = self.renumbered(entry[key])
             path.write_text(c.text_json(policy))
+
+    @staticmethod
+    def renumbered(binding):
+        return dict(device=binding['device'] + 1, inode=binding['inode'])
 
     def approved(self, *scope):
         preview = self.machine('register', *scope, '--rebind', '--dry-run')
@@ -54,10 +58,10 @@ class DirectoryRebind(PublicFixture):
         self.assertTrue(done['ok'], done)
         state = json.loads((self.home / 'state.json').read_text())
         policy = json.loads((self.home / 'integration.json').read_text())
-        self.assertEqual(state['projects'][str(self.project)]['root_identity'], c.identity(self.project))
+        self.assertEqual(state['projects'][str(self.project)]['root_identity'], c.directory_identity(self.project))
         entry = policy['approvals'][str(self.project)]
-        self.assertEqual(entry['identity'], c.identity(self.project))
-        self.assertEqual(entry['common_identity'], c.identity(self.project / '.git'))
+        self.assertEqual(entry['identity'], c.directory_identity(self.project))
+        self.assertEqual(entry['common_identity'], c.directory_identity(self.project / '.git'))
         self.assertTrue(entry['linked_worktrees'])
         self.assertTrue(self.machine('repair', '--all')['ok'])
         self.assertTrue(self.machine('status', '--check')['ok'])
@@ -92,7 +96,7 @@ class DirectoryRebind(PublicFixture):
         shutil.copytree(oldgit, self.project / '.git')
         self.renumber()
         refused = self.machine('register', '--rebind', '--dry-run')
-        self.assertEqual(refused['error']['code'], 'project.identity_changed')
+        self.assertEqual(refused['error']['code'], 'integration.drift')
 
     def test_collision_and_stale_approval_preserve_controls(self):
         self.renumber()
@@ -129,9 +133,9 @@ class DirectoryRebind(PublicFixture):
         path.write_text(c.text_json(dict(schema_version=1, enabled_agents=['claude', 'codex'], overrides=[override])))
         self.approved()
         actual = json.loads((self.home / 'integrations.json').read_text())['installations'][str(self.project)]
-        self.assertEqual(actual, dict(installed, identity=c.identity(self.project), common_identity=c.identity(common)))
+        self.assertEqual(actual, dict(installed, identity=c.directory_identity(self.project), common_identity=c.directory_identity(common)))
         actual = json.loads(path.read_text())['overrides'][0]
-        self.assertEqual(actual, dict(override, identity=c.identity(self.project)))
+        self.assertEqual(actual, dict(override, identity=c.directory_identity(self.project)))
 
     def test_interrupted_controls_complete_or_rollback_without_new_authority(self):
         from tests.public_support import ENTRY
@@ -140,8 +144,8 @@ class DirectoryRebind(PublicFixture):
                            'import mask, mask_fs\n' +
                            'mask_fs.checkpoint = lambda label: os._exit(79) if label == "rebind-control" else None\n' +
                            'sys.exit(mask.main())\n')
-        for mode, legacy in (('rollback', False), ('complete', True)):
-            with self.subTest(mode=mode, legacy=legacy):
+        for mode in ('rollback', 'complete'):
+            with self.subTest(mode=mode):
                 self.renumber()
                 before = self.controls()
                 preview = self.machine('register', '--rebind', '--dry-run')
@@ -153,11 +157,6 @@ class DirectoryRebind(PublicFixture):
                 self.assertEqual(crash.returncode, 79)
                 pending_path = self.home / 'pending.json'
                 self.assertTrue(pending_path.is_file())
-                if legacy:
-                    pending = json.loads(pending_path.read_text(encoding='utf-8'))
-                    for side in ('before', 'after'):
-                        del pending[side]['fleet/authority.json']
-                    pending_path.write_text(c.text_json(pending), encoding='utf-8')
                 self.assertTrue(self.machine('recover', '--inspect')['ok'])
                 recovered = self.machine('recover', '--' + mode)
                 self.assertTrue(recovered['ok'], recovered)
@@ -166,6 +165,35 @@ class DirectoryRebind(PublicFixture):
                     self.assertEqual(self.controls(), before)
                     self.approved()
                 self.assertTrue(self.machine('status', '--check')['ok'])
+
+    def test_ordinary_journal_cannot_replace_the_registered_binding(self):
+        original = self.entrypoint
+        wrapper = self.base / 'interrupt-install.py'
+        wrapper.write_text('import os, sys\n' + f'sys.path.insert(0, {str(original.parent)!r})\n' +
+                           'import mask, mask_fs\n' +
+                           'mask_fs.checkpoint = lambda label: os._exit(79) if label == "intent" else None\n' +
+                           'sys.exit(mask.main())\n')
+        self.entrypoint = wrapper
+        try:
+            run = self.raw('install', 'beta', '--no-update', '--json')
+        finally:
+            self.entrypoint = original
+        self.assertEqual(run.returncode, 79, (run.stdout, run.stderr))
+        pending = self.home / 'pending.json'
+        exact = pending.read_bytes()
+        journal = json.loads(exact)
+        binding = journal['after_state']['projects'][str(self.project)]['root_identity']
+        if 'volume_uuid' in binding:
+            del binding['volume_uuid']
+        else:
+            binding['device'] += 1
+        journal['after_state_text'] = c.text_json(journal['after_state'])
+        pending.write_text(c.text_json(journal))
+        result = self.machine('recover', '--complete')
+        self.assertEqual(result['error']['code'], 'recovery.conflict')
+        self.assertFalse((self.project / '.agents/skills/beta').exists())
+        pending.write_bytes(exact)
+        self.assertTrue(self.machine('recover', '--rollback')['ok'])
 
     @unittest.skipIf(os.name == 'nt', 'POSIX terminal required')
     def test_terminal_decline_and_confirmation(self):

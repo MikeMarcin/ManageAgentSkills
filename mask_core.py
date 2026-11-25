@@ -10,6 +10,7 @@ import re
 import stat
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -599,6 +600,109 @@ def identity(root):
     return dict(device=info.st_dev, inode=info.st_ino)
 
 
+ATTR_CMN_RETURNED_ATTRS = 0x80000000
+ATTR_VOL_INFO = 0x80000000
+ATTR_VOL_UUID = 0x00040000
+VOLUME_UUID_RE = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
+ZERO_UUID = '00000000-0000-0000-0000-000000000000'
+
+
+def volume_uuid_from_attributes(raw):
+    import struct
+    import uuid
+
+    # Darwin packs a 32-bit length, five returned-attribute bitmaps and uuid_t.
+    header = struct.Struct('=6I')
+    if len(raw) < header.size + 16:
+        return None
+    length, common, volume, _, _, _ = header.unpack_from(raw)
+    if (length != header.size + 16 or not common & ATTR_CMN_RETURNED_ATTRS
+            or not volume & ATTR_VOL_UUID):
+        return None
+    value = uuid.UUID(bytes=raw[header.size:length])
+    return str(value) if value.int else None
+
+
+def darwin_volume_uuid(fd):
+    import ctypes
+
+    class AttrList(ctypes.Structure):
+        _fields_ = [('count', ctypes.c_uint16), ('reserved', ctypes.c_uint16),
+                    *[(name, ctypes.c_uint32) for name in ('common', 'volume', 'directory', 'file', 'fork')]]
+
+    getter = getattr(ctypes.CDLL(None), 'fgetattrlist', None)
+    if getter is None:
+        return None
+    getter.argtypes = (ctypes.c_int, ctypes.POINTER(AttrList), ctypes.c_void_p, ctypes.c_size_t, ctypes.c_ulong)
+    getter.restype = ctypes.c_int
+    attrs = AttrList(5, 0, ATTR_CMN_RETURNED_ATTRS, ATTR_VOL_INFO | ATTR_VOL_UUID)
+    buffer = ctypes.create_string_buffer(40)
+    if getter(fd, ctypes.byref(attrs), buffer, len(buffer), 0) != 0:
+        return None
+    return volume_uuid_from_attributes(buffer.raw)
+
+
+def directory_identity(root):
+    """Observe a canonical consumer or Git directory, using one fd on macOS."""
+    if root.resolve() != root:
+        raise OSError('Directory path is no longer canonical.')
+    if sys.platform != 'darwin':
+        if not root.is_dir():
+            raise NotADirectoryError(str(root))
+        return identity(root)
+    try:
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except PermissionError:
+        # A searchable directory may allow stat while withholding the UUID query.
+        info = root.lstat()
+        if not stat.S_ISDIR(info.st_mode) or root.resolve() != root:
+            raise NotADirectoryError(str(root))
+        return dict(device=info.st_dev, inode=info.st_ino)
+    try:
+        info = os.fstat(fd)
+        volume = darwin_volume_uuid(fd)
+        if root.resolve() != root or not os.path.samestat(info, root.lstat()):
+            raise OSError('Directory path changed during identity observation.')
+        result = dict(device=info.st_dev, inode=info.st_ino)
+        if volume is not None:
+            result['volume_uuid'] = volume
+        return result
+    finally:
+        os.close(fd)
+
+
+def validate_directory_identity(value, family):
+    fields(value, ('device', 'inode'), ('volume_uuid', 'device_fallback'), family)
+    volume = value.get('volume_uuid')
+    if (any(type(value[key]) is not int or not 0 <= value[key] < 2 ** 128 for key in ('device', 'inode'))
+            or 'volume_uuid' in value and (not isinstance(volume, str) or not VOLUME_UUID_RE.fullmatch(volume) or volume == ZERO_UUID)
+            or 'device_fallback' in value and (value['device_fallback'] is not True or volume is None)):
+        fail(family + '.invalid', 'Invalid directory identity.')
+    return value
+
+
+def identity_matches(expected, observed):
+    """Compare observations of the same canonical path."""
+    if expected['inode'] != observed['inode']:
+        return False
+    volume = expected.get('volume_uuid')
+    if volume is not None:
+        if 'volume_uuid' in observed:
+            return volume == observed['volume_uuid']
+        if not expected.get('device_fallback'):
+            return False
+    return expected['device'] == observed['device']
+
+
+def directory_matches(root, expected):
+    if expected is None:
+        return False
+    try:
+        return identity_matches(expected, directory_identity(root))
+    except (OSError, RuntimeError):
+        return False
+
+
 def metadata(text, expected_id):
     lines = text.splitlines()
     if not lines or lines[0] != '---' or '---' not in lines[1:]:
@@ -664,9 +768,7 @@ def state(value):
             fail('state.invalid', 'Local profiles require a pinned personal consumer. Fleet profiles require pinned ownership.')
         if not isinstance(key, str) or not Path(key).is_absolute() or key != record['root'] or os.path.normpath(key) != key:
             fail('state.invalid', 'Noncanonical registry root.')
-        fields(record['root_identity'], ('device', 'inode'), family='state')
-        if any(type(v) is not int for v in record['root_identity'].values()):
-            fail('state.invalid', 'Invalid root identity.')
+        validate_directory_identity(record['root_identity'], 'state')
         previous_manifest = selection_manifest(record['last_manifest'])
         if not isinstance(record['last_manifest_digest'], str) or record['last_manifest_digest'] != digest(previous_manifest):
             fail('state.invalid', 'Invalid cached manifest digest.')
@@ -743,9 +845,13 @@ def registration_safe(root, home, value, scope):
                     fail('target.overlap', 'Registered consumer destinations overlap.', 4, path=str(destination), other=str(other))
 
 
-def project_root(selection=None, *, initializing=False, cwd=None):
+def project_root(selection=None, *, initializing=False, cwd=None, registered=()):
     if selection is not None:
-        root = Path(selection).expanduser().resolve()
+        requested = Path(selection).expanduser()
+        if str(requested.absolute()) in registered:
+            # Keep the recorded path so its ownership guard can refuse a replaced prefix.
+            return requested.absolute()
+        root = requested.resolve()
         if not root.is_dir():
             fail('project.not_found', 'Project directory does not exist.', root=str(root))
         return root
@@ -769,8 +875,13 @@ def project_root(selection=None, *, initializing=False, cwd=None):
 def registered_root(root, record, scope='project'):
     if not root.is_dir():
         fail(scope + '.unavailable', 'Registered consumer is unavailable.', 4, root=str(root))
-    if root.resolve() != root or identity(root) != record['root_identity']:
+    try:
+        observed = directory_identity(root)
+    except (OSError, RuntimeError):
+        observed = None
+    if observed is None or not identity_matches(record['root_identity'], observed):
         fail(scope + '.identity_changed', 'Registered directory identity changed.', 4, root=str(root))
+    return observed
 
 
 def save_state(home, before, after):

@@ -34,9 +34,7 @@ def policy(value=None):
         c.fields(item, ('root', 'identity', 'coordinate', 'reason'), ('agents', 'platforms', 'architectures'), family='selection_policy')
         if not isinstance(item['root'], str) or not Path(item['root']).is_absolute() or str(Path(item['root'])) != item['root'] or '..' in Path(item['root']).parts or len(item['root']) > 32768:
             c.fail('selection_policy.invalid', 'Override requires a canonical physical consumer root.', 4)
-        c.fields(item['identity'], ('device', 'inode'), family='selection_policy')
-        if any(type(number) is not int or number < 0 for number in item['identity'].values()):
-            c.fail('selection_policy.invalid', 'Override root identity is invalid.', 4)
+        c.validate_directory_identity(item['identity'], 'selection_policy')
         if not isinstance(item['coordinate'], str) or item['coordinate'].count('/') != 1:
             c.fail('selection_policy.invalid', 'Override requires one SOURCE/ID coordinate.', 4)
         for token in item['coordinate'].split('/'):
@@ -134,7 +132,8 @@ def evaluate(contributions, metadata, *, facts, enabled_agents, scope, root, ide
             requested = binding.get('agents', declaration['default_agents'])
             explicit = requested != 'all'
             agents = requested if explicit else sorted(c.ADAPTERS)
-            override = next((item for item in overrides if item['root'] == str(root) and item['identity'] == identity and item['coordinate'] == key), None)
+            override = next((item for item in overrides if item['root'] == str(root) and item['coordinate'] == key
+                             and c.identity_matches(item['identity'], identity)), None)
             for agent in agents:
                 row = dict(common, agent=agent, status='selected', reason='compatible')
                 if agent not in enabled:
@@ -374,7 +373,7 @@ def dispatch(args, output, home):
                 c.fail('skill.unknown', 'Override requires one selected SOURCE/ID.', 4)
             proposal_policy['overrides'] = [row for row in current_policy['overrides'] if (row['root'], row['coordinate']) != (str(root), coordinate)]
             if command == 'compatibility.override':
-                override = dict(root=str(root), identity=c.identity(root), coordinate=coordinate, reason=args.reason)
+                override = dict(root=str(root), identity=record['root_identity'], coordinate=coordinate, reason=args.reason)
                 if getattr(args, 'agent', None):
                     override['agents'] = r.strings(args.agent, 'selection_policy', choices=set(c.ADAPTERS))
                 facts = device()

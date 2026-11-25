@@ -23,9 +23,7 @@ def validate_policy(value):
         repository_identity(entry['repository'])
         if not isinstance(entry['under'], str) or not Path(entry['under']).is_absolute():
             c.fail('integration.invalid', 'Clone boundaries must be absolute.')
-        c.fields(entry['identity'], ('device', 'inode'), family='integration')
-        if any(type(number) is not int for number in entry['identity'].values()):
-            c.fail('integration.invalid', 'Invalid clone-boundary identity.')
+        c.validate_directory_identity(entry['identity'], 'integration')
         key = (entry['repository'], entry['under'])
         if key in seen:
             c.fail('integration.invalid', 'Duplicate repository approval.')
@@ -50,10 +48,7 @@ def validate_policy(value):
                 c.fail('integration.invalid', 'Invalid tracked-declaration evidence.')
         for field in ('identity', 'common_identity'):
             if field in entry:
-                identity = entry[field]
-                c.fields(identity, ('device', 'inode'), family='integration')
-                if any(type(n) is not int or n < 0 for n in identity.values()):
-                    c.fail('integration.invalid', 'Invalid approval identity.')
+                c.validate_directory_identity(entry[field], 'integration')
         if ('common_dir' in entry) != ('common_identity' in entry) or ('common_dir' in entry and (not isinstance(entry['common_dir'], str) or not Path(entry['common_dir']).is_absolute())):
             c.fail('integration.invalid', 'Invalid linked-worktree approval.')
     return value
@@ -87,7 +82,12 @@ def common_directory(root):
 def authorized(root, approval):
     entry = approval['approvals'].get(str(root))
     if entry is not None:
-        return c.identity(root) == entry['identity']
+        if not c.directory_matches(root, entry['identity']):
+            return False
+        if 'common_dir' in entry:
+            common = Path(entry['common_dir'])
+            return common_directory(root) == common and c.directory_matches(common, entry['common_identity'])
+        return True
     # Common-directory authority is only for worktree roots, never nested paths.
     top = c.git(root, 'rev-parse', '--show-toplevel', optional=True)
     if top is None or Path(top).resolve() != root:
@@ -95,11 +95,13 @@ def authorized(root, approval):
     common = common_directory(root)
     for key, entry in approval['approvals'].items():
         original = Path(key)
-        if entry.get('linked_worktrees') and entry.get('common_dir') == str(common) and original.is_dir() and c.identity(original) == entry['identity'] and common.is_dir() and c.identity(common) == entry['common_identity'] and common_directory(original) == common:
+        if (common is not None and entry.get('linked_worktrees') and entry.get('common_dir') == str(common)
+                and c.directory_matches(original, entry['identity']) and c.directory_matches(common, entry['common_identity'])
+                and common_directory(original) == common):
             return True
     for entry in approval.get('repositories', []):
         boundary = Path(entry['under'])
-        if root.is_relative_to(boundary) and boundary.is_dir() and boundary.resolve() == boundary and c.identity(boundary) == entry['identity']:
+        if root.is_relative_to(boundary) and c.directory_matches(boundary, entry['identity']):
             remote = c.git(root, 'remote', 'get-url', 'origin', optional=True)
             if remote is not None and repository_identity(remote) == entry['repository']:
                 return True
@@ -134,25 +136,30 @@ def integration(args, output, home):
             c.fail('integration.invalid', 'The approved clone boundary must exist.', 4)
         values = [item for item in proposal.get('repositories', []) if (item['repository'], item['under']) != (repository, str(boundary))]
         if args.command == 'integration.approve':
-            entry = dict(repository=repository, under=str(boundary), identity=c.identity(boundary))
+            entry = dict(repository=repository, under=str(boundary), identity=c.directory_identity(boundary))
             values.append(entry)
             selected_approval = entry
         proposal['repositories'] = sorted(values, key=lambda item: (item['repository'], item['under']))
     else:
         root = c.project_root(project) if args.command == 'integration.approve' else Path(project).expanduser().resolve()
     if root is not None and args.command == 'integration.approve':
-        entry = dict(identity=c.identity(root), linked_worktrees=getattr(args, 'linked_worktrees', False),
+        entry = dict(identity=c.directory_identity(root), linked_worktrees=getattr(args, 'linked_worktrees', False),
                      inactive_branches=getattr(args, 'inactive_branches', False))
         common = common_directory(root)
         if common is not None:
-            entry.update(common_dir=str(common), common_identity=c.identity(common))
+            entry.update(common_dir=str(common), common_identity=c.directory_identity(common))
         if getattr(args, 'linked_worktrees', False):
             common = common_directory(root)
             top = c.git(root, 'rev-parse', '--show-toplevel', optional=True)
             if common is None or top is None or Path(top).resolve() != root:
                 c.fail('integration.invalid', 'Linked-worktree approval requires a Git worktree root.', 4)
-            entry.update(common_dir=str(common), common_identity=c.identity(common))
         previous = approval['approvals'].get(str(root), {})
+        if (previous and c.identity_matches(previous['identity'], entry['identity'])
+                and previous.get('common_dir') == entry.get('common_dir')
+                and ('common_dir' not in previous or c.identity_matches(previous['common_identity'], entry['common_identity']))):
+            entry['identity'] = previous['identity']
+            if 'common_dir' in previous:
+                entry['common_identity'] = previous['common_identity']
         if hasattr(args, 'allow_locked_fetch'):
             import mask_sources as sources
             config = c.config(c.read_json(home / 'config.json'))
@@ -219,11 +226,9 @@ def ensure(args, output, home):
             c.fail('user.not_registered', 'User scope is not registered.', 4)
         root = None
         projects = [] if scope_user else [Path(key) for key in sorted(state['projects'])]
-        for project in projects:
-            c.registered_root(project, state['projects'][str(project)])
     else:
         try:
-            root = c.project_root(selection)
+            root = c.project_root(selection, registered=state['projects'])
         except c.MaskError as error:
             if selection is None and error.code == 'project.not_found' and event == 'startup' and state.get('user'):
                 root = None
@@ -247,6 +252,10 @@ def ensure(args, output, home):
     inactive = []
     observations = []
     proposed_approval = copy.deepcopy(approval)
+    for project in projects:
+        record = state['projects'].get(str(project))
+        if record:
+            c.registered_root(project, record)
     # Manual readiness may be granted for this one invocation (contract section 3); events and checks still need policy.
     unauthorized = [project for project in projects if not authorized(project, approval)]
     if unauthorized and (event != 'manual' or getattr(args, 'check', False)) and not repair:
@@ -422,8 +431,8 @@ def workspace_observation(root, *, scope='project', home=None):
                   or bool(c.git(root, 'ls-files', '--unmerged'))
                   or any(c.kind(directory / name) != 'missing' for name in ('MERGE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'REVERT_HEAD')))
         index = c.git(root, 'ls-files', '--stage', '--', '.mask.json', '.mask.lock.json')
-    result = dict(root=str(root), identity=c.identity(root), head=head, git_dir=git_dir,
-                git_identity=c.identity(Path(git_dir)) if git_dir else None,
+    result = dict(root=str(root), identity=c.directory_identity(root), head=head, git_dir=git_dir,
+                git_identity=c.directory_identity(Path(git_dir)) if git_dir else None,
                 index=index, unsafe=unsafe, manifest=c.read_text(c.declaration_path(root, scope, home), 'manifest', missing=True))
     value = c.parse_json(result['manifest'], 'manifest') if result['manifest'] is not None else {}
     import mask_resolve as resolve
@@ -433,6 +442,24 @@ def workspace_observation(root, *, scope='project', home=None):
     if scope == 'user':
         result['scope'] = 'user'
     return result
+
+
+def validate_workspace_identities(observation):
+    c.validate_directory_identity(observation['identity'], 'recovery')
+    git_dir, git_identity = observation['git_dir'], observation['git_identity']
+    if git_dir is not None:
+        if not isinstance(git_dir, str) or not Path(git_dir).is_absolute():
+            c.fail('recovery.conflict', 'Invalid observed Git directory.', 8)
+        c.validate_directory_identity(git_identity, 'recovery')
+    elif git_identity is not None:
+        c.fail('recovery.conflict', 'Git identity requires an observed Git directory.', 8)
+
+
+def align_workspace_identities(expected, actual):
+    for path_key, identity_key in (('root', 'identity'), ('git_dir', 'git_identity')):
+        if (expected[path_key] == actual[path_key] and expected[identity_key] is not None
+                and actual[identity_key] is not None and c.identity_matches(expected[identity_key], actual[identity_key])):
+            actual[identity_key] = expected[identity_key]
 
 
 def inactive_branch(root, record, entry, observation):
@@ -464,6 +491,7 @@ def validate_controls(pending, home):
     roots = []
     for observation in controls['workspaces']:
         c.fields(observation, ('root', 'identity', 'head', 'git_dir', 'git_identity', 'index', 'unsafe', 'manifest'), ('scope', 'lock'), family='recovery')
+        validate_workspace_identities(observation)
         roots.append(observation['root'])
         if observation['root'] not in pending['selected']:
             c.fail('recovery.conflict', 'Unselected readiness root.', 8)
@@ -495,7 +523,11 @@ def check_controls(pending, home):
         c.fail('recovery.conflict', 'Readiness authority changed after preparation.', 8)
     for expected in controls['workspaces']:
         root = Path(expected['root'])
-        if not root.is_dir() or root.resolve() != root or workspace_observation(root, scope=expected.get('scope', 'project'), home=home) != expected:
+        if not root.is_dir() or root.resolve() != root:
+            c.fail('recovery.conflict', 'Readiness worktree changed after preparation.', 8, root=str(root))
+        actual = workspace_observation(root, scope=expected.get('scope', 'project'), home=home)
+        align_workspace_identities(expected, actual)
+        if actual != expected:
             c.fail('recovery.conflict', 'Readiness worktree or declaration changed after preparation.', 8, root=str(root))
 
 
@@ -517,7 +549,7 @@ def forget(args, output, home):
     if missing:
         entry = policy(home)['approvals'].get(str(root), {})
         common = Path(entry.get('common_dir', ''))
-        if not common.is_absolute() or not common.is_dir() or c.identity(common) != entry.get('common_identity'):
+        if not common.is_absolute() or not c.directory_matches(common, entry.get('common_identity')):
             c.fail('project.unavailable', 'Cannot verify removal from the original Git repository.', 4)
         worktrees = c.git(common, 'worktree', 'list', '--porcelain', '-z')
         if any(Path(field.removeprefix('worktree ')) == root

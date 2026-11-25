@@ -108,7 +108,7 @@ class FleetMaintenanceTests(FleetRpcFixture):
         authority_path = fleet.path(self.device_home, 'authority')
         authority = fleet.current_authority(self.device_home)
         grant = authority['scopes'][alias]
-        previous = dict(grant['root_identity'], device=grant['root_identity']['device'] + 1)
+        previous = dict(device=grant['root_identity']['device'] + 1, inode=grant['root_identity']['inode'])
         for scope in authority['scopes'].values():
             if scope['root'] == grant['root']:
                 scope['root_identity'] = previous
@@ -150,7 +150,7 @@ class FleetMaintenanceTests(FleetRpcFixture):
         preview = self.cli(self.device_home, *personal, '--dry-run', env=self.env)['data']
         self.assertEqual((state_path.read_bytes(), authority_path.read_bytes()), before)
         self.assertEqual(preview['files'], ['fleet/authority.json'])
-        change = dict(before=personal_old, after=c.identity(self.personal))
+        change = dict(before=personal_old, after=c.directory_identity(self.personal))
         self.assertEqual(preview['fleet_scopes'], {'personal': change, 'personal-inspect': change})
         self.assertEqual(self.cli(self.device_home, *personal, env=self.env, code=4)['error']['code'],
                          'confirmation.required')
@@ -162,7 +162,7 @@ class FleetMaintenanceTests(FleetRpcFixture):
         work = ('register', '--project', project, '--rebind')
         preview = self.cli(self.device_home, *work, '--dry-run', env=self.env)['data']
         self.assertEqual(preview['files'], ['state.json', 'fleet/authority.json'])
-        self.assertEqual(preview['fleet_scopes'], {'project': dict(before=project_old, after=c.identity(project))})
+        self.assertEqual(preview['fleet_scopes'], {'project': dict(before=project_old, after=c.directory_identity(project))})
         self.assertTrue(self.cli(self.device_home, *work, '--approve-plan', preview['plan_hash'], env=self.env)['changed'])
         self.assertFalse(self.cli(self.device_home, *work, '--dry-run', env=self.env)['would_change'])
 
@@ -190,7 +190,7 @@ class FleetMaintenanceTests(FleetRpcFixture):
         # A current local registration cannot make a replacement inode eligible for this grant.
         state_path = self.device_home / 'state.json'
         state = json.loads(state_path.read_text(encoding='utf-8'))
-        state['user']['root_identity'] = c.identity(self.personal)
+        state['user']['root_identity'] = c.directory_identity(self.personal)
         state_path.write_text(c.text_json(state), encoding='utf-8')
         refused = self.cli(self.device_home, *rebind, '--dry-run', env=self.env, code=4)
         self.assertEqual(refused['error']['code'], 'fleet.scope_changed')
@@ -268,7 +268,7 @@ raise SystemExit(mask.main(sys.argv[1:]))
 
         self.assertEqual(self.cli(self.device_home, 'fleet', 'device', 'descriptor')['data'], descriptor)
         current = fleet.current_authority(self.device_home)['scopes']['personal']['root_identity']
-        self.assertEqual(current, c.identity(self.personal))
+        self.assertEqual(current, c.directory_identity(self.personal))
         self.assertNotEqual(current, previous)
 
     def test_bare_install_and_legacy_skill_update(self):

@@ -1186,6 +1186,10 @@ def render_lifecycle(data, output):
     if data.get('rebind'):
         verb = 'Rebound' if output['changed'] else 'Would rebind' if output['would_change'] else 'Identity already current for'
         lines = [f"{verb} {clean(data['scope'])}: {clean(data['root'])}"]
+        for path, evidence in data.get('observations', {}).items():
+            volume = evidence['volume_uuid'] or 'unavailable'
+            lines.append(f"  Volume UUID {volume}, device {evidence['device']}, inode {evidence['inode']} at {clean(path)}")
+        lines.extend('  ' + clean(path) for path in data.get('files', []))
         if data.get('fleet_scopes'):
             lines.append('  fleet/authority.json scopes: ' + ', '.join(sorted(data['fleet_scopes'])))
         lines += ['  Existing approvals and managed links preserved.', '  Run mask repair to check readiness.']
@@ -2032,7 +2036,7 @@ OPTION_HELP = {
     'output': 'Explicit destination for the generated files.',
     'effective': 'Flatten the effective selection into a standalone declaration.',
     'freeze-agents': 'Resolve all-agent values to the currently supported adapter IDs.',
-    'rebind': 'Review a device-number change for the same canonical directory and inode, including existing fleet bindings',
+    'rebind': 'Review updated identity evidence for the same canonical directory and inode, including existing fleet bindings',
     'bundle': 'Source-qualified bundle name: SOURCE/NAME',
     'source': 'Filter bundles to one approved source alias',
     'replace': 'Replace only this named local bundle contribution; review exclusive removals',

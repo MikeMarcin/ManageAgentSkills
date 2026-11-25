@@ -40,22 +40,7 @@
             "type": "string"
           },
           "identity": {
-            "type": "object",
-            "required": [
-              "device",
-              "inode"
-            ],
-            "additionalProperties": false,
-            "properties": {
-              "device": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "inode": {
-                "type": "integer",
-                "minimum": 0
-              }
-            }
+            "$ref": "directory-identity.schema.json"
           },
           "coordinate": {
             "type": "string",

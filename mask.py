@@ -247,13 +247,13 @@ def selected_roots(args, state, *, all_default=False):
     if getattr(args, 'all', False) or all_default and not getattr(args, 'project', None):
         return [Path(key) for key in sorted(core.consumer_records(state))]
     try:
-        root = core.project_root(getattr(args, 'project', None))
+        root = core.project_root(getattr(args, 'project', None), registered=state['projects'])
     except MaskError as error:
         if error.code in ('manifest.missing', 'project.not_found') and not getattr(args, 'project', None):
             core.fail('scope.required', 'Run inside a registered checkout, or select --user or --all.', 4)
         raise
-    for known in state['projects']:
-        if Path(known).is_dir() and os.path.samefile(root, known):
+    for known in state['projects'] if str(root) not in state['projects'] else ():
+        if root.is_dir() and Path(known).is_dir() and os.path.samefile(root, known):
             root = Path(known)
             break
     if str(root) not in state['projects']:
@@ -349,11 +349,12 @@ def project_dispatch(args, output, home):
     elif command == 'project.unregister' and getattr(args, 'keep_links', False) and selection is not None:
         root = Path(selection).expanduser().resolve()
     else:
-        root = core.project_root(selection, initializing=command == 'project.init')
+        root = core.project_root(selection, initializing=command == 'project.init', registered=state['projects'])
     path = core.declaration_path(root, scope, home)
     key = str(root)
-    for known, existing_record in (state['projects'].items() if scope == 'project' else []):
-        if root.is_dir() and Path(known).is_dir() and core.identity(root) == existing_record['root_identity'] and os.path.samefile(root, known):
+    for known, existing_record in (state['projects'].items() if scope == 'project' and key not in state['projects'] else []):
+        if (root.is_dir() and Path(known).is_dir() and os.path.samefile(root, known)
+                and core.directory_matches(Path(known), existing_record['root_identity'])):
             root, key = Path(known), known
             path = root / '.mask.json'
             break
@@ -403,10 +404,10 @@ def project_dispatch(args, output, home):
             core.save_state(home, state, after)
             output.update(changed=True, transaction='committed')
         return
-    declaration_text = core.read_text(path, 'manifest')
-    declaration = core.selection_manifest(core.parse_json(declaration_text, 'manifest'))
     if record:
         core.registered_root(root, record, scope)
+    declaration_text = core.read_text(path, 'manifest')
+    declaration = core.selection_manifest(core.parse_json(declaration_text, 'manifest'))
     import mask_pinned
     mode = (record or {}).get('mode', 'pinned')
     output['data'] = dict(root=key, scope=scope, manifest_path=str(path), manifest=declaration, registered=record is not None,

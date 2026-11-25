@@ -51,6 +51,11 @@ one exact change with `mask update --approve-plan HASH`; see
 [program updates](sources-and-updates.md#program-update). Re-running the installer
 also fast-forwards a clean checkout and refreshes the owned launcher.
 
+The durable macOS identity update supports existing registrations and
+`directory.rebind` recovery journals. Review the schema update before recording
+volume UUIDs, then migrate affected scopes following the
+[recovery procedure](recovery.md#device-number-changes-after-restart).
+
 ### By hand
 
 On macOS or Linux, run the following from the directory that will hold the clone, using a supported `python3`:

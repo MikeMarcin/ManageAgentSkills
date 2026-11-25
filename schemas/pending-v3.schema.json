@@ -200,10 +200,7 @@
                 ]
               },
               "identity": {
-                "type": [
-                  "object",
-                  "null"
-                ]
+                "$ref": "directory-identity.schema.json"
               },
               "head": {
                 "type": [
@@ -218,9 +215,13 @@
                 ]
               },
               "git_identity": {
-                "type": [
-                  "object",
-                  "null"
+                "anyOf": [
+                  {
+                    "$ref": "directory-identity.schema.json"
+                  },
+                  {
+                    "type": "null"
+                  }
                 ]
               },
               "index": {
@@ -335,10 +336,7 @@
                 ]
               },
               "identity": {
-                "type": [
-                  "object",
-                  "null"
-                ]
+                "$ref": "directory-identity.schema.json"
               },
               "head": {
                 "type": [
@@ -353,9 +351,13 @@
                 ]
               },
               "git_identity": {
-                "type": [
-                  "object",
-                  "null"
+                "anyOf": [
+                  {
+                    "$ref": "directory-identity.schema.json"
+                  },
+                  {
+                    "type": "null"
+                  }
                 ]
               },
               "index": {
