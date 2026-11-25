@@ -1,7 +1,7 @@
 ---
 id: "RFC-MASK-0027"
 title: "Durable macOS directory identity for registered MASK scopes"
-status: "Proposed"
+status: "Implementing"
 metadata: {"milestone_plan":{"id":"durable-macos-directory-identity","path":"docs/rfcs/plans/durable-macos-directory-identity/milestone-plan.json"}}
 ---
 
