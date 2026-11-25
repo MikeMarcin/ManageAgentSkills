@@ -2,7 +2,7 @@
 schema: "implement-rfc.card.v1"
 id: "MASK-0154"
 title: "Implement durable macOS identity for registered scopes"
-status: "Done"
+status: "In Progress"
 rfcs: ["RFC-MASK-0027"]
 depends_on: ["MASK-0152"]
 closeout_for: ["RFC-MASK-0027"]
@@ -28,6 +28,11 @@ closing the card again.
   the previously recorded volume UUID returns after a reviewed fallback.
 - A reviewed project rebind leaves applicable repository approvals bound to
   stale ancestor directory identities.
+
+The owner reopened this card at `bbee6fd692c3b8e3f0a6bfd22c0181e1b9f7f98a`
+to restore recovery when the checkout origin changes after a rebind
+was interrupted and the reviewed plan included no repository approval edits.
+Keep stale approval and recovery checks for reviewed repository boundary edits.
 
 ## Acceptance
 
