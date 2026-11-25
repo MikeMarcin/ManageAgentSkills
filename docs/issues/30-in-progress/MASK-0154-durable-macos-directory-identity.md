@@ -2,7 +2,7 @@
 schema: "implement-rfc.card.v1"
 id: "MASK-0154"
 title: "Implement durable macOS identity for registered scopes"
-status: "Done"
+status: "In Progress"
 rfcs: ["RFC-MASK-0027"]
 depends_on: ["MASK-0152"]
 closeout_for: ["RFC-MASK-0027"]
@@ -18,6 +18,16 @@ Planned card: MASK-0154.
 
 Implement and verify the owner-selected draft, Git blob `bbc927d55ecf879c51f9e2deecb21fad83d89383`.
 Use disposable macOS disk images, fixture MASK homes and local Git remotes.
+
+The owner reopened this card from `975c83ea66acd45d41476d962a4431ce0e76ce04`
+to correct two findings. Reproduce both through the CLI, preserve existing
+journal recovery, and verify the corrections in disposable fixtures before
+closing the card again.
+
+- A rebind interrupted after its first control write becomes unrecoverable if
+  the previously recorded volume UUID returns after a reviewed fallback.
+- A reviewed project rebind leaves applicable repository approvals bound to
+  stale ancestor directory identities.
 
 ## Acceptance
 
