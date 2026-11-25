@@ -5,7 +5,7 @@ title: "Carry a reviewed directory rebind into the fleet scope binding"
 status: "Backlog"
 rfcs: []
 depends_on: []
-metadata: {"requested":"2026-11-10","origin":"Field report on macOS, MASK 0.3.0, following MASK-0115"}
+metadata: {"requested":"2026-11-10","origin":"Field report on macOS, MASK 0.3.0, following MASK-0115","milestone_plan":{"id":"fleet-scope-identity-rebind","path":"docs/rfcs/plans/fleet-scope-identity-rebind/milestone-plan.json"}}
 ---
 
 # MASK-0152: Carry a reviewed directory rebind into the fleet scope binding

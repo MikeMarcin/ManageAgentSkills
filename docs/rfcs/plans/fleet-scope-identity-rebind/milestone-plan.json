@@ -1,0 +1,30 @@
+{
+  "schema": "implement-rfc.milestone-plan.v1",
+  "id": "fleet-scope-identity-rebind",
+  "scope": {
+    "rfcs": [],
+    "issues": [
+      "MASK-0152"
+    ]
+  },
+  "coverage": "complete",
+  "unplanned_work": [],
+  "milestones": [
+    {
+      "id": "fleet-scope-identity-rebind",
+      "outcome": "An enrolled device can review and repair a same-inode volume renumbering, including after its registration was already rebound, under its existing controller binding.",
+      "work": [
+        {
+          "issue": "MASK-0152"
+        }
+      ],
+      "depends_on": [],
+      "exit_criteria": [
+        "Public fixture reproduces fleet.scope_changed with an already-rebound registration, and confirms restored fleet upgrade preview under the same descriptor, epoch and enrollment.",
+        "Fresh and already-rebound paths disclose the preserved fleet scope transition and refuse a replacement inode, stale approval and unsafe recovery.",
+        "Recovery and architecture guides describe the device-local procedure. Verification and tracker state are recorded against the local candidate."
+      ],
+      "boundary": "MASK-0152 only. The coordinator owns live fleet effects and publication."
+    }
+  ]
+}
