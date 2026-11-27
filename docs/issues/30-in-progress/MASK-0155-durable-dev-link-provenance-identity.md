@@ -2,7 +2,7 @@
 schema: "implement-rfc.card.v1"
 id: "MASK-0155"
 title: "Extend durable directory identity to development-link provenance"
-status: "Ready"
+status: "In Progress"
 rfcs: []
 depends_on: ["MASK-0154"]
 metadata: {"requested":"2026-11-27","origin":"Field report on macOS, MASK 0.3.0: a project with an active development link refused every operation after the Data volume device number changed","baseline":"fbe62ed"}
