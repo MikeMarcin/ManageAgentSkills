@@ -1,0 +1,10 @@
+{
+  "schema": "implement-rfc.reservation.v1",
+  "ids": [
+    "MASK-0155"
+  ],
+  "reserve_for": "dev-link-durable-identity-20261127",
+  "purpose": "",
+  "created": "2026-11-27T20:44:50.892180+00:00",
+  "base": "f3003c0d6244f0abbbd80a04235f02ca89dd6953"
+}
