@@ -259,7 +259,10 @@ together. Exact commit selectors stay fixed even without an explicit version hol
 `upgrade TAP/SKILL` narrows version changes within the chosen scopes. It respects
 explicit holds. Development links remain explicit live authoring exceptions:
 `skill dev-link` chooses the authoring checkout and `--to-pinned` returns to the
-locked payload. Scoped upgrade refuses active development links; `upgrade --all`
+locked payload. A binding records the checkout's durable directory identity. After
+a restart renumbers an older binding, `--to-pinned` or the same `--authoring-root`
+reviews its rebind; see the [recovery guide](../guides/recovery.md#development-links).
+Scoped upgrade refuses active development links; `upgrade --all`
 reports and skips them. `tap publish` requires named package paths, with separate
 `--commit` and `--push` authorization. Recover pending journals with their owning
 program before switching executables; neither update nor recovery resets a checkout.

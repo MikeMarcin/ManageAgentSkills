@@ -146,3 +146,34 @@ no prior evidence and preserves the pending operation. Missing scopes can be
 explicitly retired with `unregister --keep-links`, which abandons MASK's ownership
 while preserving the existing content. See the
 [native qualification results](../development/readiness-acceptance.md#durable-macos-directory-identity).
+
+### Development links
+
+A development link records its authoring checkout's directory identity. Links
+created or re-linked by this version record the volume UUID on macOS and keep
+working when a restart changes the device number. A link from an older version
+holds only the device number and inode. After a renumbering, `mask status
+--check` and other commands for that scope refuse it with
+`source.identity_mismatch`. The error names the coordinate and the recorded and
+observed identity and package path. `rebindable` is true when the directory
+matches except for its device number or unavailable volume evidence.
+
+Review one of two exits. Return the skill to its pinned payload:
+
+```sh
+mask skill dev-link SOURCE/ID --project /path/to/project --to-pinned --dry-run --json
+mask skill dev-link SOURCE/ID --project /path/to/project --to-pinned --approve-plan sha256:HASH_FROM_PREVIEW
+```
+
+Or re-link it to the same approved authoring checkout, which records the
+durable identity:
+
+```sh
+mask skill dev-link SOURCE/ID --project /path/to/project --authoring-root /path/to/checkout --dry-run --json
+mask skill dev-link SOURCE/ID --project /path/to/project --authoring-root /path/to/checkout --approve-plan sha256:HASH_FROM_PREVIEW
+```
+
+Both check the binding they replace with the rebind rule above: the canonical
+path, inode and package path must match, and a known volume UUID must not
+conflict. A replaced checkout refuses both. Recovery of an interrupted operation
+and `unregister`, which retires a scope's links, apply the same rule.

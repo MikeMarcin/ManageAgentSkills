@@ -226,7 +226,7 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
         payload['native_roles'] = role_files
     if retired_files:
         payload['retired_files'] = retired_files
-    development = pinned.development_observations(state, after, [str(root) for root in roots], config) if uses_pinned else []
+    development = pinned.development_observations(state, after, [str(root) for root in roots], config, operation) if uses_pinned else []
     if development:
         payload['development'] = development
     if profile_proposals:

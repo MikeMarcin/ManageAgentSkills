@@ -13,7 +13,7 @@ The public API is the CLI, not these internal files. This page describes the cur
 - The registry holds `generation`, `projects` keyed by canonical root, `user` (the personal-scope record or null) and `launchers` (owned launcher path to program root, interpreter and content digest; not a command list loaded from a project).
 - A current consumer record has `mode` `pinned` or `dev-link`, `root`, `root_identity`, `last_manifest` (its v2 declaration, `project-v2.schema.json`) with `last_manifest_digest`, `last_lock` (`lock-v1.schema.json`), `last_source_revision` null and optional `native_roles` (owned role files with their SHA-256).
 - `links` maps each agent-relative path to `skill`, `target`, the exact owned `link_text` and `resolution`, the lock row it deploys. The link text names `MASK_HOME/store/v1/<payload hex>/payload/<id>`; on native Windows it is the extended `\\?\` spelling that readlink returns.
-- A `dev-link` record adds `dev_links` and a per-link `dev` binding (source, ID, authoring root and identity, package path). Only an explicit `skill dev-link` produces a link text into an authoring checkout.
+- A `dev-link` record adds `dev_links` and a per-link `dev` binding (source, ID, authoring root and its directory identity, package path). New and re-linked bindings record the durable identity described below; older bindings hold the device number and inode. Only an explicit `skill dev-link` produces a link text into an authoring checkout.
 
 Root identity is an available-platform consistency check. A replacement directory occupying the same path needs separate authorization. Validate each registry key against its canonical root and recompute each relative link path from its agent and skill; the on-disk link's raw value must still agree before unlink. Desired links derive from the live declaration and lock, not the cached `last_manifest`. A true no-op does not increment `generation` or rewrite cached fields, and read-only inspections write nothing.
 
@@ -74,8 +74,12 @@ binding independently. A registration mismatch reports `project.identity_changed
 or `user.identity_changed`. A grant mismatch after registration succeeds reports
 `fleet.scope_changed`. Root-bound readiness approvals, installed integrations
 and compatibility overrides apply the same comparison. A separately approved
-Git common directory has its own path and observation. Tap-cache and authoring
-dev-link provenance retain their existing identity checks.
+Git common directory has its own path and observation. Tap caches retain their
+existing identity check. Development-link provenance compares its authoring root
+with the same rule (MASK-0155). A binding that `skill dev-link` or `unregister`
+replaces is checked with the reviewed rebind rule instead, in planning and in
+recovery: the inode and package path must match and a known volume UUID must not
+conflict.
 
 Ordinary task plans preserve the exact registered binding. A no-op preserves
 the generation and control bytes. The device's public authority descriptor

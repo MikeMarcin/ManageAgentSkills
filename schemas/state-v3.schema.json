@@ -186,22 +186,7 @@
                           "type": "string"
                         },
                         "identity": {
-                          "type": "object",
-                          "additionalProperties": false,
-                          "required": [
-                            "device",
-                            "inode"
-                          ],
-                          "properties": {
-                            "device": {
-                              "type": "integer",
-                              "minimum": 0
-                            },
-                            "inode": {
-                              "type": "integer",
-                              "minimum": 0
-                            }
-                          }
+                          "$ref": "directory-identity.schema.json"
                         },
                         "path": {
                           "type": "string"
@@ -273,22 +258,7 @@
                       "type": "string"
                     },
                     "identity": {
-                      "type": "object",
-                      "additionalProperties": false,
-                      "required": [
-                        "device",
-                        "inode"
-                      ],
-                      "properties": {
-                        "device": {
-                          "type": "integer",
-                          "minimum": 0
-                        },
-                        "inode": {
-                          "type": "integer",
-                          "minimum": 0
-                        }
-                      }
+                      "$ref": "directory-identity.schema.json"
                     },
                     "path": {
                       "type": "string"

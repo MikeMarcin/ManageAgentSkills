@@ -576,8 +576,9 @@ def validate_dev(value, config=None):
     c.skill_id(value['source'])
     c.skill_id(value['id'])
     r.path(value['path'])
-    c.fields(value['identity'], ('device', 'inode'), family='state')
-    if any(type(number) is not int for number in value['identity'].values()) or not isinstance(value['root'], str) or not Path(value['root']).is_absolute() or str(Path(value['root'])) != value['root']:
+    # Legacy bindings hold device and inode; durable ones add the volume UUID (MASK-0155).
+    c.validate_directory_identity(value['identity'], 'state')
+    if not isinstance(value['root'], str) or not Path(value['root']).is_absolute() or str(Path(value['root'])) != value['root']:
         c.fail('state.invalid', 'Development source requires canonical physical ownership.')
     if config is not None:
         entry = sources.selected(config, value['source'])
@@ -586,15 +587,52 @@ def validate_dev(value, config=None):
     return value
 
 
-def observe_dev(value, config, *, with_payload=False, guard=False):
-    """Observe development bytes under the tap's line-ending policy; ``guard`` refuses an exact tap's Git-converted copies."""
+def dev_root_identity(root):
+    """The authoring root's durable directory identity, or None when it is not a canonical directory."""
+    try:
+        return c.directory_identity(Path(root))
+    except (OSError, RuntimeError):
+        return None
+
+
+def rebound_identity(expected, observed):
+    """RFC-MASK-0027's reviewed rebind rule for one canonical directory.
+
+    Returns the identity to record, or None for a replaced inode or a conflicting volume UUID.
+    A known UUID the filesystem no longer supplies is kept as a device-bound fallback.
+    """
+    if observed['inode'] != expected['inode']:
+        return None
+    volume = expected.get('volume_uuid')
+    if volume is None:
+        return dict(observed)
+    if 'volume_uuid' in observed:
+        return dict(observed) if observed['volume_uuid'] == volume else None
+    return dict(observed, volume_uuid=volume, device_fallback=True)
+
+
+def observe_dev(value, config, *, with_payload=False, guard=False, rebind=False):
+    """Observe development bytes under the tap's line-ending policy; ``guard`` refuses an exact tap's Git-converted copies.
+
+    Ordinary use compares the authoring root with the shared durable identity rule. ``rebind`` applies the
+    reviewed rebind rule instead, only to a binding an explicit ``skill dev-link`` replaces or retires.
+    """
     import mask_provenance as provenance
     import mask_packages as packages
     import mask_sources as sources
     validate_dev(value, config)
     root, target, observed = provenance.destination(config, value['source'], value['id'])
-    if observed['root_identity'] != value['identity'] or observed['path'] != value['path']:
-        c.fail('source.identity_mismatch', 'Development source identity or package path changed.', 4)
+    recorded, current = value['identity'], dev_root_identity(root)
+    renumbered = current is not None and rebound_identity(recorded, current) is not None
+    accepted = renumbered if rebind else current is not None and c.identity_matches(recorded, current)
+    if not accepted or observed['path'] != value['path']:
+        details = dict(coordinate=value['source'] + '/' + value['id'], root=value['root'],
+                       recorded=dict(identity=recorded, path=value['path']), observed=dict(identity=current, path=observed['path']))
+        if renumbered and observed['path'] == value['path']:
+            # Same directory with a new device number or unavailable volume evidence.
+            c.fail('source.identity_mismatch', 'Development source needs a reviewed rebind; return it with skill dev-link '
+                   '--to-pinned or re-link the same --authoring-root.', 4, rebindable=True, **details)
+        c.fail('source.identity_mismatch', 'Development source identity or package path changed.', 4, rebindable=False, **details)
     # Preserve tracked logical executable modes on Windows; new files default regular.
     committed = {item.path: item for item in packages.validate(root, observed['head'], value['path'], value['id']).files}
     payload = provenance.authoring_payload(root, target, value['id'], commit=observed['head'], path=value['path'], committed=committed,
@@ -604,14 +642,25 @@ def observe_dev(value, config, *, with_payload=False, guard=False):
     return (result, payload) if with_payload else result
 
 
-def development_observations(before, after, selected, config):
-    values = {}
-    for state in (before, after):
-        for root, record in c.consumer_records(state).items():
-            if root in selected:
-                for value in record.get('dev_links', {}).values():
-                    values[c.digest(value)] = value
-    return [observe_dev(values[key], config) for key in sorted(values)]
+def _bindings(state, selected):
+    return {c.digest(value): value for root, record in c.consumer_records(state).items()
+            if root in selected for value in record.get('dev_links', {}).values()}
+
+
+EXPLICIT_DEV_TRANSITIONS = ('source.dev-link', 'project.unregister', 'user.unregister')
+
+
+def replaced_bindings(before, after, selected, operation):
+    """Digests of bindings an explicit development or retirement operation replaces; they take the rebind rule."""
+    if operation not in EXPLICIT_DEV_TRANSITIONS:
+        return set()
+    return set(_bindings(before, selected)) - set(_bindings(after, selected))
+
+
+def development_observations(before, after, selected, config, operation=None):
+    values = {**_bindings(before, selected), **_bindings(after, selected)}
+    replaced = replaced_bindings(before, after, selected, operation)
+    return [observe_dev(values[key], config, rebind=key in replaced) for key in sorted(values)]
 
 
 def validate_development(pending, home):
@@ -635,7 +684,7 @@ def validate_development(pending, home):
     for root in pending['selected']:
         before = c.consumer_records(pending['before_state']).get(root, {})
         after = c.consumer_records(pending['after_state']).get(root, {})
-        if before.get('dev_links', {}) != after.get('dev_links', {}) and pending['operation'] not in ('source.dev-link', 'project.unregister', 'user.unregister'):
+        if before.get('dev_links', {}) != after.get('dev_links', {}) and pending['operation'] not in EXPLICIT_DEV_TRANSITIONS:
             c.fail('recovery.conflict', 'Only explicit development/retirement operations may change live overrides.', 8)
 
 
@@ -643,8 +692,9 @@ def check_development(pending, *, side='after'):
     # Rollback of a new development binding stops consuming its mutable bytes.
     # Keep its identity/checkout guards, and keep full checks for bindings restored
     # by rollback (including a dev-link -> pinned transition).
-    retained = {c.digest(value) for root, record in c.consumer_records(pending['before_state']).items()
-                if root in pending['selected'] for value in record.get('dev_links', {}).values()}
+    retained = set(_bindings(pending['before_state'], pending['selected']))
+    # A binding the operation replaced keeps the reviewed rebind rule it was planned under (MASK-0155).
+    replaced = replaced_bindings(pending['before_state'], pending['after_state'], pending['selected'], pending['operation'])
     try:
         for item in pending['development']:
             retiring = (side == 'before' and pending['operation'] == 'source.dev-link'
@@ -655,7 +705,7 @@ def check_development(pending, *, side='after'):
                 _, _, observation = provenance.destination(pending['config'], item['binding']['source'], item['binding']['id'])
                 observed = dict(item, observation=observation)
             else:
-                observed = observe_dev(item['binding'], pending['config'])
+                observed = observe_dev(item['binding'], pending['config'], rebind=c.digest(item['binding']) in replaced)
             if observed != item:
                 c.fail('recovery.conflict', 'Development source changed since the frozen operation.', 8)
     except c.MaskError as error:
@@ -691,7 +741,18 @@ def dev_dispatch(args, output, home):
         authoring, target, observation = provenance.destination(config, name, identifier)
         if Path(args.authoring_root).expanduser().resolve() != authoring:
             c.fail('source.identity_mismatch', 'Explicit development root must match approved authoring identity.', 4)
-        devs[args.id] = dict(source=name, id=identifier, root=str(authoring), identity=c.identity(authoring), path=observation['path'])
+        identity = dev_root_identity(authoring)
+        if identity is None:
+            c.fail('source.identity_mismatch', 'Authoring checkout is not a canonical directory.', 4, root=str(authoring))
+        previous = devs.get(args.id)
+        if previous is not None and previous['root'] == str(authoring):
+            # Re-linking the same root is the reviewed rebind: keep a known volume, refuse a replacement.
+            rebound = rebound_identity(previous['identity'], identity)
+            if rebound is None:
+                c.fail('source.identity_mismatch', 'Authoring checkout was replaced; rebind refuses a different directory.', 4,
+                       coordinate=args.id, root=str(authoring), recorded=previous['identity'], observed=identity)
+            identity = rebound
+        devs[args.id] = dict(source=name, id=identifier, root=str(authoring), identity=identity, path=observation['path'])
         # A new development link of an exact tap refuses Git-converted copies of committed files (MASK-0109).
         observe_dev(devs[args.id], config, guard=True)
     planned = fs.plan(config, state, [root], home=home, operation='source.dev-link', dev_proposals={str(root): devs})
