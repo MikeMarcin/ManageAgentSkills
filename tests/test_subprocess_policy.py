@@ -164,6 +164,6 @@ class SpawnBudgetTests(Fixture):
                 contextlib.redirect_stdout(io.StringIO()) as stdout:
             code = __import__('tests.engine_cli', fromlist=['main']).main(['install', 'alpha', '--project', str(self.project), '--home', str(self.home), '--json'])
         self.assertEqual(code, 0, stdout.getvalue())
-        # 96 with the task pipeline: review/preparation rechecks and final readiness
-        # add root observations to the original 83-call transaction budget.
-        self.assertLessEqual(len(spawned), 100, 'install spawns more Git processes than its budget; look for repeated object-addressed questions')
+        # 101 with the task pipeline across 3 built-in adapters (claude, codex, gemini):
+        # each activated link runs one workspace observation (5 git calls).
+        self.assertLessEqual(len(spawned), 105, 'install spawns more Git processes than its budget; look for repeated object-addressed questions')

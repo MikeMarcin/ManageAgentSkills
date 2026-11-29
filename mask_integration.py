@@ -191,7 +191,7 @@ def inspect_coverage(home, root):
 def dispatch(args, output, home):
     agent = getattr(args, 'agent', None)
     if bool(getattr(args, 'git', False)) == bool(agent) or agent is not None and agent not in adapters.BY_ID:
-        c.fail('invocation.invalid', 'Select exactly one of --git or --agent claude|codex.', 2)
+        c.fail('invocation.invalid', 'Select exactly one of --git or --agent ' + '|'.join(sorted(adapters.BY_ID)) + '.', 2)
     project = getattr(args, 'project', None)
     if agent is None and project is None:
         c.fail('invocation.invalid', 'Per-repository Git installation requires --project.', 2)

@@ -38,7 +38,7 @@ class ProfileContributionTests(ProfileFixture):
         self.call('repair', '--user', '--offline', env=env)
         self.call('status', '--user', '--check', env=env)
         listing = self.call('list', '--user', env=env)['data']
-        self.assertEqual(listing['links'], {'expected': 4, 'linked': 4})
+        self.assertEqual(listing['links'], {'expected': 5, 'linked': 5})
         self.assertEqual([row['skill'] for row in listing['skills']], [TAP + '/alpha', TAP + '/beta'])
         self.call('profile', 'unsubscribe', 'shared', '--user', env=env)
         self.assertEqual((home / 'user.json').read_bytes(), local[0])

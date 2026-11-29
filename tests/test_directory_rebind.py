@@ -442,6 +442,8 @@ raise SystemExit(mask.main())
         self.git(ENTRY.parent, 'archive', '--output', str(archive), PRE_INHERITED_REBIND)
         shutil.unpack_archive(archive, older)
         old_program = {'MASK_FIXTURE_PROGRAM_ROOT': str(older)}
+        # Preexisting machine state before the gemini adapter existed only targeted claude and codex.
+        self.assertTrue(self.machine('project', 'set-targets', 'claude', 'codex')['ok'])
         self.git(self.project, 'remote', 'add', 'origin', str(self.upstream))
         self.approve('integration', 'approve', '--repository', self.upstream, '--under', self.base)
         self.approve('integration', 'approve', '--repository', self.source, '--under', self.project)

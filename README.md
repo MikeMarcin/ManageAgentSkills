@@ -1,6 +1,6 @@
 ![MASK — Declare. Preview. Deploy.](docs/assets/readme-header.svg)
 
-**Agent skills for Claude Code and Codex, installed from Git and locked to exact commits.**
+**Agent skills for Claude Code, Codex and Gemini, installed from Git and locked to exact commits.**
 
 Approve a Git repository of skills (a *tap*, such as [AgentSkills](https://github.com/MikeMarcin/AgentSkills)), then `mask install` what you want. Each skill is locked to a commit in `.mask.lock.json`, so a teammate or another machine gets exactly the same thing.
 
@@ -49,7 +49,7 @@ mask list
 mask upgrade
 ```
 
-`install` locks the selected version and links it for Claude Code and Codex. `upgrade` updates it and puts its declared prerequisites in place, asking before it runs any setup a skill ships. It also reconciles prerequisites when the version is already current. Use `pin` to hold a version across upgrades; its links and setup still receive repairs.
+`install` locks the selected version and deploys it for Claude Code, Codex and Gemini (Gemini CLI symlinks plus Antigravity discovery manifests). `upgrade` updates it and puts its declared prerequisites in place, asking before it runs any setup a skill ships. It also reconciles prerequisites when the version is already current. Use `pin` to hold a version across upgrades; its links and setup still receive repairs.
 
 Commit `.mask.json` and `.mask.lock.json` so other checkouts can restore the same
 selections and versions. To use `implement-rfc`, first configure its

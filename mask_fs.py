@@ -45,6 +45,38 @@ def creation_link_text(source):
     return raw
 
 
+def desired_discovery_manifests(root, scope, next_record, config, home):
+    """Build deterministic Antigravity discovery manifests for adapters that declare them."""
+    desired = {}
+    for adapter in adapters.BUILTINS:
+        skills_rel = adapter.manifest_path(scope, 'skills')
+        if skills_rel is not None:
+            by_parent = {}
+            for link in next_record['links'].values():
+                if link['target'] == adapter.id:
+                    parent = str(pinned.target(link, config, home).parent)
+                    by_parent.setdefault(parent, set()).add(link['skill'])
+            if by_parent:
+                entries = [dict(path=parent, include_only=sorted(names)) for parent, names in sorted(by_parent.items())]
+                content = c.text_json(dict(entries=entries))
+                desired[skills_rel] = dict(agent=adapter.id, kind='skills', content=content, sha256=workflow.sha256(content.encode('utf-8')))
+        agents_rel = adapter.manifest_path(scope, 'agents')
+        if agents_rel is not None and any(role['agent'] == adapter.id for role in next_record.get('native_roles', {}).values()):
+            entry_path = adapter.roles_path if scope == 'project' else str(root / adapter.roles_path)
+            content = c.text_json(dict(entries=[dict(path=entry_path)]))
+            desired[agents_rel] = dict(agent=adapter.id, kind='agents', content=content, sha256=workflow.sha256(content.encode('utf-8')))
+    return desired
+
+
+def manifest_ancestors(root, relative):
+    result = []
+    current = Path(root)
+    for part in Path(relative).parts[:-1]:
+        current = current / part
+        result.append(current)
+    return result
+
+
 def plan(config, state, roots, *, proposals=None, register=(), unregister=(), keep_links=False, operation='apply', home=None, user_root=None, register_only=False, inactive=(), lock_proposals=None, dev_proposals=None, payload_views=None, selection_policy=None, staged_roles=None, repair_roles=False, repair_links=False, workflow_profiles=None, retire_files=None, profile_proposals=None):
     """One observational plan; every owned link text names a store payload or an explicit dev link.
 
@@ -60,6 +92,7 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
     policy_value = selection.policy(selection_policy) if selection_policy is not None else selection.read_policy(home)[0] if home is not None else selection.policy()
     typed_files, uses_pinned = [], selection_policy is not None
     role_files, workflow_reports, released_roles, retired_files = [], [], [], []
+    discovery_manifest_writes = []
     outcomes, package_views = [], {}
     for root in sorted(roots, key=str):
         key = str(root)
@@ -73,6 +106,7 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
             if key in unregister and keep_links:
                 c.set_consumer(after, root, None, scope)
                 actions.extend(dict(kind='link.abandon', status='planned', path=str(root / rel)) for rel in record['links'])
+                actions.extend(dict(kind='discovery_manifest.abandon', status='planned', path=str(root / rel)) for rel in record.get('discovery_manifests', {}))
                 observations.append(dict(root=key, scope=scope, abandoned=record))
                 continue
             if record:
@@ -199,6 +233,37 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
             for entry in roles['writes']:
                 role_files.append(entry)
                 actions.append(dict(kind='native_role.write' if entry['after'] is not None else 'native_role.remove', status='planned', path=str(root / entry['relative']), skill=entry['skill'], target=entry['agent'], name=entry['name']))
+            old_manifests = (record or {}).get('discovery_manifests', {})
+            if register_only:
+                next_manifests = copy.deepcopy(old_manifests)
+            else:
+                wanted_manifests = {} if (key in unregister or key in inactive) else desired_discovery_manifests(root, scope, next_record, config, home)
+                next_manifests = {}
+                for relative in sorted(set(old_manifests) | set(wanted_manifests)):
+                    path = root / relative
+                    c.parents_safe(root, path)
+                    observed = c.kind(path)
+                    if observed not in ('missing', 'file'):
+                        c.fail('target.collision', 'A non-file entry occupies the discovery manifest target.', 4, path=str(path), existing_type=observed)
+                    before = c.read_text(path, 'manifest', missing=True)
+                    old_item = old_manifests.get(relative)
+                    wanted_item = wanted_manifests.get(relative)
+                    if before is not None:
+                        if old_item is None:
+                            c.fail('target.collision', 'An unmanaged discovery manifest occupies the target; preserve it and inspect.', 4, path=str(path))
+                        if workflow.sha256(before.encode('utf-8')) != old_item['sha256']:
+                            c.fail('target.drift', 'An owned discovery manifest changed outside MASK; preserve it and inspect.', 4, path=str(path))
+                    after_text = wanted_item['content'] if wanted_item is not None else None
+                    if wanted_item is not None:
+                        next_manifests[relative] = dict(agent=wanted_item['agent'], kind=wanted_item['kind'], sha256=wanted_item['sha256'])
+                    if before != after_text:
+                        meta = wanted_item or old_item
+                        discovery_manifest_writes.append(dict(root=key, relative=relative, agent=meta['agent'], kind=meta['kind'], before=before, after=after_text))
+                        actions.append(dict(kind='discovery_manifest.write' if after_text is not None else 'discovery_manifest.remove', status='planned', path=str(path), target=meta['agent'], manifest_kind=meta['kind']))
+            if next_manifests:
+                next_record['discovery_manifests'] = next_manifests
+            else:
+                next_record.pop('discovery_manifests', None)
             released_roles.extend(dict(item, root=key) for item in roles['released'])
             workflow_reports.append(dict(root=key, scope=scope, skills=roles['reports'], complete=all(item['complete'] for item in roles['reports'])))
             for outcome in outcomes:
@@ -224,6 +289,8 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
     if role_files:
         # Only planned role effects bind the hash; an observation that merely differs in detail must not stale a reviewed plan.
         payload['native_roles'] = role_files
+    if discovery_manifest_writes:
+        payload['discovery_manifests'] = discovery_manifest_writes
     if retired_files:
         payload['retired_files'] = retired_files
     development = pinned.development_observations(state, after, [str(root) for root in roots], config, operation) if uses_pinned else []
@@ -246,6 +313,8 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
         result['package_views'] = package_views  # For setup proposals only; public_plan never publishes it.
     if role_files:
         result['intent']['native_roles'] = role_files
+    if discovery_manifest_writes:
+        result['intent']['discovery_manifests'] = discovery_manifest_writes
     if retired_files:
         result['intent']['retired_files'] = retired_files
     if development or operation == 'source.dev-link':
@@ -343,6 +412,11 @@ def required_directories(intent):
             for parent in (leaf.parent.parent, leaf.parent):
                 if c.kind(parent) == 'missing':
                     directories.add(str(parent))
+    for entry in intent.get('discovery_manifests', []):
+        if entry['after'] is not None:
+            for parent in manifest_ancestors(entry['root'], entry['relative']):
+                if c.kind(parent) == 'missing':
+                    directories.add(str(parent))
     directories.update(workflow.role_directories(intent))
     return sorted(directories)
 
@@ -351,7 +425,7 @@ def make_pending(planned, home):
     import uuid
     intent = copy.deepcopy(planned['intent'])
     version = max(intent['before_state']['schema_version'], intent['after_state']['schema_version'])
-    if any(key in intent for key in ('controls', 'selection_change', 'native_roles', 'retired_files')):
+    if any(key in intent for key in ('controls', 'selection_change', 'native_roles', 'discovery_manifests', 'retired_files')):
         version = 3
     intent.update(schema_version=version, transaction_id=str(uuid.uuid4()), phase='prepared',
                   base_generation=intent['before_state']['generation'],
@@ -365,7 +439,7 @@ def validate_pending(pending, home):
     import mask_selection as selection
     c.fields(pending, ('schema_version', 'transaction_id', 'phase', 'operation', 'base_generation', 'selected',
                       'links', 'manifests', 'before_state', 'after_state', 'config', 'before_state_text', 'after_state_text', 'directories'),
-             ('git', 'launcher', 'controls', 'files', 'pinned', 'development', 'selection_change', 'native_roles', 'setup', 'retired_files', 'fleet'), 'recovery', versions=(1, 2, 3))
+             ('git', 'launcher', 'controls', 'files', 'pinned', 'development', 'selection_change', 'native_roles', 'discovery_manifests', 'setup', 'retired_files', 'fleet'), 'recovery', versions=(1, 2, 3))
     if pending['operation'] not in {'selection-policy.set', 'selection-policy.clear', 'compatibility.override', 'compatibility.clear', 'project.set-agents', 'user.set-agents', 'source.dev-link', 'ensure', 'ensure.deactivate', 'apply', 'project.register', 'project.unregister', 'project.set-targets', 'user.register', 'user.unregister', 'user.set-targets', 'upgrade', 'update', 'self.install', 'self.uninstall', 'install', 'remove', 'profile.subscribe', 'profile.unsubscribe'}:
         c.fail('recovery.conflict', 'Unknown pending operation.', 8)
     if pending['operation'].startswith('ensure') and pending['schema_version'] != 3:
@@ -383,7 +457,7 @@ def validate_pending(pending, home):
         from mask_git import validate_git_intent
         validate_git_intent(pending['git'], Path(__file__).resolve().parent)
     before, after = c.state(pending['before_state']), c.state(pending['after_state'])
-    if pending['schema_version'] != (3 if any(key in pending for key in ('controls', 'selection_change', 'native_roles', 'retired_files')) else max(before['schema_version'], after['schema_version'])):
+    if pending['schema_version'] != (3 if any(key in pending for key in ('controls', 'selection_change', 'native_roles', 'discovery_manifests', 'retired_files')) else max(before['schema_version'], after['schema_version'])):
         c.fail('recovery.conflict', 'Journal version disagrees with its states.', 8)
     if before['schema_version'] != after['schema_version'] and not (pending['operation'] in ('user.register', 'install') and before['schema_version'] == 1 and after['schema_version'] == 2 and before.get('user') is None and after.get('user') is not None) and not (before['schema_version'] < 3 and after['schema_version'] == 3 and 'pinned' in pending):
         c.fail('recovery.conflict', 'Only user registration may upgrade the state schema.', 8)
@@ -427,12 +501,44 @@ def validate_pending(pending, home):
         if pending['schema_version'] != 3 or not isinstance(pending.get('files'), list):
             c.fail('recovery.conflict', 'Pinned journals require typed files and version 3.', 8)
         pinned.validate_observations(pending, home)
-    elif 'files' in pending or max(before['schema_version'], after['schema_version']) < 3 and pending['schema_version'] == 3 and 'controls' not in pending and 'native_roles' not in pending:
+    elif 'files' in pending or max(before['schema_version'], after['schema_version']) < 3 and pending['schema_version'] == 3 and 'controls' not in pending and 'native_roles' not in pending and 'discovery_manifests' not in pending:
         c.fail('recovery.conflict', 'Unexpected journal extension.', 8)
     if 'native_roles' in pending:
         if not isinstance(pending['native_roles'], list) or not pending['native_roles'] or any(not isinstance(item, dict) for item in pending['native_roles']):
             c.fail('recovery.conflict', 'Typed native role journal entries must be a nonempty list.', 8)
         workflow.validate_pending_roles(pending, before, after)
+    manifest_keys = set()
+    if 'discovery_manifests' in pending:
+        if not isinstance(pending['discovery_manifests'], list) or not pending['discovery_manifests'] or any(not isinstance(item, dict) for item in pending['discovery_manifests']):
+            c.fail('recovery.conflict', 'Discovery manifest journal entries must be a nonempty list.', 8)
+        for entry in pending['discovery_manifests']:
+            c.fields(entry, ('root', 'relative', 'agent', 'kind', 'before', 'after'), family='recovery')
+            if entry['root'] not in selected or entry['agent'] not in adapters.BY_ID or entry['kind'] not in ('skills', 'agents'):
+                c.fail('recovery.conflict', 'Unsafe pending discovery manifest target.', 8)
+            entry_scope = c.consumer_scope(before if entry['root'] in before_records else after, entry['root'])
+            if entry['relative'] != adapters.BY_ID[entry['agent']].manifest_path(entry_scope, entry['kind']):
+                c.fail('recovery.conflict', 'Unsafe pending discovery manifest path.', 8)
+            mkey = (entry['root'], entry['relative'])
+            if mkey in manifest_keys:
+                c.fail('recovery.conflict', 'Duplicate pending discovery manifest transition.', 8)
+            manifest_keys.add(mkey)
+            for side, state in (('before', before), ('after', after)):
+                raw = entry[side]
+                if raw is not None and not isinstance(raw, str):
+                    c.fail('recovery.conflict', 'Invalid pending discovery manifest bytes.', 8)
+                owned = c.consumer_records(state).get(entry['root'], {}).get('discovery_manifests', {}).get(entry['relative'])
+                if raw is not None:
+                    if not owned or owned['agent'] != entry['agent'] or owned['kind'] != entry['kind'] or owned['sha256'] != workflow.sha256(raw.encode('utf-8')):
+                        c.fail('recovery.conflict', 'Pending discovery manifest disagrees with ownership state.', 8)
+                elif side == 'after' and owned is not None:
+                    c.fail('recovery.conflict', 'Pending discovery manifest omits its desired ownership target.', 8)
+    for root in selected:
+        old_dm = (before_records.get(root) or {}).get('discovery_manifests', {})
+        new_dm = (after_records.get(root) or {}).get('discovery_manifests', {})
+        for relative in old_dm.keys() | new_dm.keys():
+            if old_dm.get(relative) != new_dm.get(relative) and (root, relative) not in manifest_keys:
+                if not (pending['operation'] == c.consumer_scope(before, root) + '.unregister' and after_records.get(root) is None and not pending['links'] and not pending.get('discovery_manifests')):
+                    c.fail('recovery.conflict', 'Journal omits an owned discovery manifest transition.', 8)
     if 'setup' in pending:
         from mask_setup import validate_journal
         validate_journal(pending)
@@ -470,13 +576,15 @@ def validate_pending(pending, home):
     for key in selected:
         record = before_records.get(key) or after_records[key]
         # Explicit keep-links may abandon an unavailable root without effects.
-        touches = any(entry.get('root') == key for entry in pending['links'] + pending['manifests'] + pending.get('files', []))
+        touches = any(entry.get('root') == key for entry in pending['links'] + pending['manifests'] + pending.get('files', []) + pending.get('discovery_manifests', []))
         if touches or pending['operation'] in ('project.register', 'user.register', 'ensure', 'ensure.deactivate'):
             selected_state = before if key in before_records else after
             c.registered_root(Path(key), record, c.consumer_scope(selected_state, key))
         selected_state = before if key in before_records else after
         for adapter in adapters.paths(c.consumer_scope(selected_state, key)).values():
             allowed_directories.update((str(Path(key) / Path(adapter).parent), str(Path(key) / adapter)))
+        for _, _, rel in adapters.manifest_paths(c.consumer_scope(selected_state, key)):
+            allowed_directories.update(str(parent) for parent in manifest_ancestors(key, rel))
         allowed_directories.update(workflow.allowed_directories(key, c.consumer_scope(selected_state, key)))
     if not isinstance(pending['directories'], list) or not set(pending['directories']) <= allowed_directories:
         c.fail('recovery.conflict', 'Unsafe pending directory intent.', 8)
@@ -577,6 +685,13 @@ def check_current(pending, home, *, side='after'):
         if c.read_text(pinned.file_path(entry, home), missing=True) not in (entry['before'], entry['after']):
             c.fail('recovery.conflict', 'A typed pending control was edited.', 8)
     workflow.check_roles(pending)
+    for entry in pending.get('discovery_manifests', []):
+        path = Path(entry['root']) / entry['relative']
+        c.parents_safe(Path(entry['root']), path)
+        if c.kind(path) not in ('missing', 'file'):
+            c.fail('recovery.conflict', 'A pending discovery manifest was replaced by a non-file.', 8, path=str(path))
+        if c.read_text(path, 'recovery', missing=True) not in (entry['before'], entry['after']):
+            c.fail('recovery.conflict', 'A pending discovery manifest was edited.', 8, path=str(path))
     from mask_repair import check_retired
     check_retired(pending)
     if 'setup' in pending:
@@ -692,6 +807,20 @@ def restore(pending, home, side, *, inject=False):
         workflow.set_role(entry, side)
         if inject:
             checkpoint('native_role')
+    for entry in (pending.get('discovery_manifests', []) if side == 'after' else reversed(pending.get('discovery_manifests', []))):
+        path = Path(entry['root']) / entry['relative']
+        c.parents_safe(Path(entry['root']), path)
+        actual = c.read_text(path, 'recovery', missing=True)
+        if actual not in (entry['before'], entry['after']):
+            c.fail('recovery.conflict', 'Discovery manifest changed immediately before replacement.', 8, path=str(path))
+        wanted = entry[side]
+        if wanted is None:
+            if actual is not None:
+                path.unlink()
+        else:
+            c.atomic_text(path, wanted, actual)
+        if inject:
+            checkpoint('discovery_manifest')
     if 'setup' in pending:
         from mask_setup import restore_journal
         restore_journal(pending, side)
@@ -924,6 +1053,16 @@ def adopt(config, state, root, identifier, target, expected_source, output, home
         if link_value(leaf) != current:
             c.fail('target.drift', 'Link changed before adoption.', 4)
         after = copy.deepcopy(state)
-        c.consumer_records(after)[str(root)]['links'][relative] = dict(wanted, link_text=current['link_text'])
+        consumer = c.consumer_records(after)[str(root)]
+        consumer['links'][relative] = dict(wanted, link_text=current['link_text'])
+        skills_rel = adapters.BY_ID[target].manifest_path(scope, 'skills')
+        if skills_rel is not None and skills_rel not in consumer.get('discovery_manifests', {}):
+            wanted_dm = desired_discovery_manifests(root, scope, consumer, config, home).get(skills_rel)
+            if wanted_dm is not None:
+                dm_path = root / skills_rel
+                c.parents_safe(root, dm_path)
+                if c.kind(dm_path) == 'file' and c.read_text(dm_path, 'manifest', missing=True) == wanted_dm['content']:
+                    consumer.setdefault('discovery_manifests', {})[skills_rel] = dict(
+                        agent=wanted_dm['agent'], kind=wanted_dm['kind'], sha256=wanted_dm['sha256'])
         c.save_state(home, state, after)
         output.update(changed=True, transaction='committed')

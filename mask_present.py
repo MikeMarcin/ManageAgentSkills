@@ -88,6 +88,7 @@ def note(data):
 
 
 ACTION_VERBS = {'link.create': 'create link', 'link.remove': 'remove link', 'link.replace': 'replace link', 'link.adopt': 'adopt link', 'link.abandon': 'release link',
+                'discovery_manifest.write': 'write manifest', 'discovery_manifest.remove': 'remove manifest', 'discovery_manifest.abandon': 'release manifest',
                 'native_role.write': 'write role', 'retired_file.remove': 'remove retired file', 'declaration.write': 'write', 'declaration.create': 'create',
                 'lock.write': 'write', 'native_role_lock.write': 'write', 'launcher.install': 'install launcher', 'setup.run': 'run setup', 'config.create': 'create configuration',
                 'config.migrate': 'convert configuration', 'launcher.remove': 'remove launcher', 'source.catalog': 'update tap catalog', 'integration.record': 'record integration', 'skill.import': 'import skill'}
@@ -151,6 +152,7 @@ def actions(output):
 
 
 ACTION_NOUNS = {'link.create': ('link', 'created'), 'link.remove': ('link', 'removed'), 'link.replace': ('link', 'replaced'),
+                'discovery_manifest.write': ('manifest', 'written'), 'discovery_manifest.remove': ('manifest', 'removed'),
                 'native_role.write': ('role file', 'written'), 'retired_file.remove': ('retired file', 'removed')}
 QUIET_ACTIONS = ('state.record', 'declaration.write', 'declaration.create', 'lock.write', 'native_role_lock.write')  # Bookkeeping, not news.
 
@@ -1693,7 +1695,7 @@ def compact_task_review(output, rows, shared, exact):
         for item in variants:
             roles = item['action'].get('native_roles') or []
             agents = sorted({role.split('/', 1)[0] for role in roles})
-            targets = joined([{'claude': 'Claude', 'codex': 'Codex'}.get(agent, agent) for agent in agents])
+            targets = joined([{'claude': 'Claude', 'codex': 'Codex', 'gemini': 'Gemini'}.get(agent, agent) for agent in agents])
             locations = list(dict.fromkeys(item['roots']))
             where = plural(len(locations), 'location') + (': ' + clean(locations[0]) if len(locations) == 1 else '')
             lines.append(f"      {plural(len(roles), 'role file')} for {targets} in {where}")

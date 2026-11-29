@@ -124,7 +124,7 @@ def string_set(value, family, *, targets=False):
         fail(family + '.invalid', 'Duplicate set entries.')
     if targets:
         if not value or set(value) - ADAPTERS.keys():
-            fail(family + '.invalid', 'Targets must be a nonempty subset of claude and codex.')
+            fail(family + '.invalid', 'Targets must be a nonempty subset of ' + ', '.join(sorted(ADAPTERS)) + '.')
     else:
         for item in value:
             skill_id(item)
@@ -741,6 +741,18 @@ def empty_state():
     return dict(schema_version=1, generation=0, projects={}, launchers={})
 
 
+def validate_discovery_manifests(value, scope):
+    if not isinstance(value, dict):
+        fail('state.invalid', 'Invalid discovery manifest ownership map.')
+    for relative, entry in value.items():
+        fields(entry, ('agent', 'kind', 'sha256'), family='state')
+        if (not isinstance(relative, str) or entry['agent'] not in adapters.BY_ID
+                or entry['kind'] not in ('skills', 'agents')
+                or relative != adapters.BY_ID[entry['agent']].manifest_path(scope, entry['kind'])
+                or not isinstance(entry['sha256'], str) or not re.fullmatch(r'[0-9a-f]{64}', entry['sha256'])):
+            fail('state.invalid', 'Unsafe discovery manifest ownership record.')
+
+
 def state(value):
     fields(value, ('schema_version', 'generation', 'projects', 'launchers'), ('user',), family='state', versions=(1, 2, 3))
     if (value['schema_version'] == 1 and 'user' in value) or (value['schema_version'] in (2, 3) and 'user' not in value):
@@ -780,6 +792,8 @@ def state(value):
         if 'native_roles' in record:
             from mask_workflow import validate_record_roles
             validate_record_roles(record['native_roles'], consumer_scope(value, key))
+        if 'discovery_manifests' in record:
+            validate_discovery_manifests(record['discovery_manifests'], consumer_scope(value, key))
         for relative, link in record['links'].items():
             fields(link, ('skill', 'target', 'link_text'), ('resolution', 'dev'), family='state')
             skill_id(link['skill'])

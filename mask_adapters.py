@@ -31,6 +31,10 @@ class Adapter:
     host_gate_enforcement: str = 'not_verified'
     roles_path: str = ''
     role_suffix: str = ''
+    skill_manifest_project: str = ''
+    skill_manifest_user: str = ''
+    agent_manifest_project: str = ''
+    agent_manifest_user: str = ''
 
     def path(self, scope):
         if scope not in ('project', 'user'):
@@ -47,9 +51,24 @@ class Adapter:
             raise ValueError('Unsupported native role destination')
         return f'{self.roles_path}/{name}{self.role_suffix}'
 
+    def manifest_path(self, scope, kind):
+        if scope not in ('project', 'user') or kind not in ('skills', 'agents'):
+            raise ValueError('Unknown discovery manifest target')
+        if kind == 'skills':
+            value = self.skill_manifest_project if scope == 'project' else self.skill_manifest_user
+        else:
+            value = self.agent_manifest_project if scope == 'project' else self.agent_manifest_user
+        return value or None
+
     def describe(self):
+        manifests = {}
+        for kind in ('skills', 'agents'):
+            scoped = {scope: self.manifest_path(scope, kind) for scope in ('project', 'user')}
+            if any(scoped.values()):
+                manifests[kind] = scoped
         return dict(id=self.id, paths={scope: self.path(scope) for scope in ('project', 'user')},
                     native_roles=dict(path=self.roles_path or None, suffix=self.role_suffix or None, kind='native_role'),
+                    discovery_manifests=manifests or None,
                     startup_config={scope: self.config_path(scope) for scope in ('project', 'user')},
                     platforms=dict(self.platform_evidence),
                     discovery='directory_symlink', reload=self.reload, gate=self.gate,
@@ -71,6 +90,14 @@ BUILTINS = (
             ('.mcp.json', 'mcp.json'), ('hooks', 'mcp', 'mcpservers', 'mcp-servers', 'plugin', 'plugins'),
             platform_evidence=(('macos', 'native_readiness_recorded'), ('windows', 'native_readiness_recorded'), ('linux', 'best_effort_unverified')),
             evidence='docs/development/readiness-acceptance.md', roles_path='.codex/agents', role_suffix='.toml'),
+    Adapter('gemini', '.gemini/skills', '.gemini/skills', '.gemini/settings.json', '.gemini/settings.json',
+            'restart_may_be_required', 'documented_stop_unverified', False, True, ('synced',), ('.gemini',),
+            ('.mcp.json', 'mcp.json', 'gemini-extension.json'),
+            ('hooks', 'mcp', 'mcpservers', 'mcp-servers', 'plugin', 'plugins'),
+            platform_evidence=(('macos', 'best_effort_unverified'), ('windows', 'best_effort_unverified'), ('linux', 'best_effort_unverified')),
+            evidence='docs/development/readiness-acceptance.md', roles_path='.gemini/agents', role_suffix='.md',
+            skill_manifest_project='.agents/skills.json', skill_manifest_user='.gemini/config/skills.json',
+            agent_manifest_project='.agents/agents.json', agent_manifest_user='.gemini/config/agents.json'),
 )
 BY_ID = MappingProxyType({adapter.id: adapter for adapter in BUILTINS})
 # Git and common plugin envelopes are refused regardless of the requested agent.
@@ -95,6 +122,17 @@ def relative(agent, scope, identifier):
 def role_relative(agent, scope, name):
     """Typed native-role destination: the built-in adapter, never the package, chooses the path."""
     return BY_ID[agent].role_relative(scope, name)
+
+
+def manifest_paths(scope='project'):
+    """All (agent, kind, relative_path) discovery manifests declared for scope."""
+    rows = []
+    for adapter in BUILTINS:
+        for kind in ('skills', 'agents'):
+            rel = adapter.manifest_path(scope, kind)
+            if rel is not None:
+                rows.append((adapter.id, kind, rel))
+    return rows
 
 
 def capabilities():

@@ -39,7 +39,7 @@ class ManifestRegistryTests(Fixture):
         before = self.snapshot()
         data = self.call('project', 'show')['data']
         self.assertTrue(data['source']['fingerprint'].startswith('sha256:'))
-        self.assertEqual(len(data['expected_links']), 2)
+        self.assertEqual(len(data['expected_links']), 3)
         self.assertTrue(all(entry['type'] == 'missing' for entry in data['actual_links']))
         self.assertEqual(before, self.snapshot())
 

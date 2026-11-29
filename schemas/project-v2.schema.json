@@ -13,7 +13,8 @@
           "items": {
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "gemini"
             ]
           },
           "minItems": 1,
@@ -38,7 +39,8 @@
                 "items": {
                   "enum": [
                     "claude",
-                    "codex"
+                    "codex",
+                    "gemini"
                   ]
                 },
                 "minItems": 1,

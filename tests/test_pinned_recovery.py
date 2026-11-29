@@ -266,7 +266,7 @@ __import__('tests.engine_cli', fromlist=['main']).main(sys.argv[3:])
         journal=fs.make_pending(planned,self.home)
         with patch.object(store,'verify',wraps=store.verify) as verify:
             fs.restore(journal,self.home,'after')
-        self.assertEqual(verify.call_count,9) # 3 unique preflight + 6 relevant activations.
+        self.assertEqual(verify.call_count, 3 + 3 * len(c.ADAPTERS)) # 3 unique preflight + 3*agents relevant activations.
 
     def test_cache_only_restore_and_late_engine_failure_keep_effects(self):
         self.register(True)

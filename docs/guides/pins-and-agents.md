@@ -52,7 +52,7 @@ are publisher assertions, never evidence that a skill was tested. Explicit
 incompatible requests block; implicit `all` can exclude incompatible agents.
 Requirements are informational and never execute or install tools.
 
-Local policy defaults to both Claude and Codex without detecting executables:
+Local policy defaults to Claude, Codex and Gemini without detecting executables:
 
 ```sh
 mask selection-policy set --agent codex --dry-run --json
@@ -78,9 +78,10 @@ Disjoint agents/scopes are allowed. Public profile storage remains separate work
 
 ## Adapter facts and conflicting names
 
-`mask capabilities --json` exposes the built-in Claude/Codex adapter contract:
-project/personal discovery paths, startup configuration paths, reserved names,
-package hazards and recorded readiness evidence. macOS/Windows readiness evidence
+`mask capabilities --json` exposes the built-in Claude/Codex/Gemini adapter contract:
+project/personal discovery paths, discovery manifests (`.agents/skills.json` and
+`.agents/agents.json` for Antigravity under `gemini`), startup configuration paths,
+reserved names, package hazards and recorded readiness evidence. macOS/Windows readiness evidence
 is distinct from first-prompt host loading, which remains unverified. Linux
 behavior remains best-effort; no executable detection changes the agent set. The
 `workflow` entry (`readiness: workflow_readiness_v1`, `native_roles`,

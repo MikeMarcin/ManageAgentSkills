@@ -29,7 +29,8 @@ HEX_RE = re.compile(r'[a-f0-9]{64}')
 CODEX_FIELDS = {'name', 'description', 'model', 'model_reasoning_effort', 'sandbox_mode', 'developer_instructions'}
 CODEX_TABLES = {'agents': {'enabled'}}
 CLAUDE_FIELDS = {'name', 'description', 'model', 'effort', 'maxTurns', 'permissionMode', 'tools', 'disallowedTools', 'color', 'background'}
-ROUTE_FIELDS = {'codex': ('model', 'model_reasoning_effort'), 'claude': ('model', 'effort')}
+GEMINI_FIELDS = {'name', 'description', 'model', 'max_turns', 'maxTurns', 'tools', 'mainAgent', 'subagent', 'permissionMode'}
+ROUTE_FIELDS = {'codex': ('model', 'model_reasoning_effort'), 'claude': ('model', 'effort'), 'gemini': ('model',)}
 
 
 def sha256(data):
@@ -261,6 +262,47 @@ def native(agent, name, data, skill=None):
             if len(value) >= 2 and value[0] == value[-1] and value[0] in '"\'':
                 value = value[1:-1]  # a plainly quoted scalar reports its content, not its quotes
             values[key] = value
+    elif agent == 'gemini':
+        lines = text.splitlines()
+        if not lines or lines[0] != '---' or '---' not in lines[1:]:
+            refuse('Native role content needs Markdown frontmatter.')
+        list_key = None
+        for line in lines[1:lines.index('---', 1)]:
+            if not line.strip() or line.lstrip().startswith('#'):
+                continue
+            if list_key is not None:
+                item_match = re.fullmatch(r'[ \t]+-[ \t]+(.*)', line)
+                if item_match is not None:
+                    item = item_match.group(1).strip()
+                    if not item or item[0] in '|>!&*[{':
+                        refuse('Native role list entries must be single-line scalars.', field=list_key)
+                    if len(item) >= 2 and item[0] == item[-1] and item[0] in '"\'':
+                        item = item[1:-1]
+                    values[list_key].append(item)
+                    continue
+                if not values[list_key]:
+                    refuse('Native role list field must contain at least one item.', field=list_key)
+                list_key = None
+            match = re.fullmatch(r'([A-Za-z][A-Za-z0-9_-]*):[ \t]*(.*)', line)
+            if match is None:
+                refuse('Native role frontmatter requires single-line key: value fields.')
+            key, value = match.groups()
+            if key not in GEMINI_FIELDS or key in values:
+                refuse('Unsupported or duplicate native role field.', field=key)
+            value = value.strip()
+            if not value:
+                if key == 'tools':
+                    values[key] = []
+                    list_key = key
+                    continue
+                refuse('Native role frontmatter values must be single-line scalars.', field=key)
+            if value[0] in '|>!&*[{':
+                refuse('Native role frontmatter values must be single-line scalars.', field=key)
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in '"\'':
+                value = value[1:-1]
+            values[key] = value
+        if list_key is not None and not values[list_key]:
+            refuse('Native role list field must contain at least one item.', field=list_key)
     else:
         refuse('No built-in native role adapter for this agent.')
     if 'name' in values and values['name'] != name:

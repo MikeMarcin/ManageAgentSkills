@@ -148,7 +148,7 @@ class PolicyRegistryTests(Fixture):
         self.install(ALPHA, agents=['codex'])
         self.install(TAP + '/beta', user=True)
         self.call('user', 'set-targets', 'claude', '--apply')
-        self.call('selection-policy', 'set', '--agent', 'claude', '--agent', 'codex')
+        self.call('selection-policy', 'set', '--agent', 'claude', '--agent', 'codex', '--agent', 'gemini')
         for enabled, coordinate, required in (('claude', ALPHA, 'codex'), ('codex', TAP + '/beta', 'claude')):
             with self.subTest(enabled=enabled):
                 before = self.snapshot()

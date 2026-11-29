@@ -43,7 +43,7 @@ def verify(program):
         preview = call('install', 'alpha', '--project', project, '--dry-run')
         call('install', 'alpha', '--project', project, '--approve-plan', preview['data']['plan_hash'])
         assert not call('install', 'alpha', '--project', project)['would_change']
-        assert links() == ['.agents/skills/alpha', '.claude/skills/alpha']
+        assert links() == ['.agents/skills/alpha', '.claude/skills/alpha', '.gemini/skills/alpha']
         # A reviewed install preview goes stale once the tap cache moves under it.
         preview = call('install', 'beta', '--project', project, '--dry-run')
         support = source / 'skills/beta/support.txt'; support.write_text('changed')
@@ -64,7 +64,7 @@ def verify(program):
         assert run.returncode == 99
         assert call('recover', '--inspect')['data']['pending']['operation'] == 'remove'
         call('recover', '--complete'); assert not call('repair', '--project', project)['changed']
-        assert links() == ['.agents/skills/alpha', '.claude/skills/alpha']
+        assert links() == ['.agents/skills/alpha', '.claude/skills/alpha', '.gemini/skills/alpha']
         removed = call('uninstall', 'beta', '--project', project)
         assert not removed['changed'] and [warning['code'] for warning in removed['warnings']] == ['selection.not_selected']
         author = base / 'author'; git(base, 'clone', '--branch', 'main', remote, author)

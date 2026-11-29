@@ -63,11 +63,11 @@ class UserScopeTests(Fixture):
         self.call('user', 'set-agents', BETA, 'codex', '--apply')
         self.assertEqual(links(chosen), ['.agents/skills/beta'])
         self.call('user', 'set-agents', BETA, '--inherit', '--apply')
-        self.assertEqual(links(chosen), ['.agents/skills/beta', '.claude/skills/beta'])
+        self.assertEqual(links(chosen), ['.agents/skills/beta', '.claude/skills/beta', '.gemini/skills/beta'])
         self.call('remove', BETA, '--user')
         self.assertEqual(links(chosen), [])
         self.assertEqual((self.project / '.mask.json').read_bytes(), project_declaration)
-        self.assertEqual(links(self.project), ['.agents/skills/beta', '.claude/skills/beta'])
+        self.assertEqual(links(self.project), ['.agents/skills/beta', '.claude/skills/beta', '.gemini/skills/beta'])
         before = self.snapshot()
         again = self.call('remove', BETA, '--user')
         self.assertEqual((again['changed'], [warning['code'] for warning in again['warnings']]), (False, ['selection.not_selected']))
@@ -84,7 +84,7 @@ class UserScopeTests(Fixture):
         plan = self.call('plan', '--all')['data']
         self.assertEqual((len(plan['projects']), len(plan['users'])), (1, 1))
         self.call('apply', '--all')
-        self.assertEqual(links(self.personal), ['.agents/skills/alpha', '.claude/skills/alpha'])
+        self.assertEqual(links(self.personal), ['.agents/skills/alpha', '.claude/skills/alpha', '.gemini/skills/alpha'])
         self.assertTrue(self.call('doctor', '--all', '--check')['data']['healthy'])
         self.assertEqual(len(self.call('project', 'list')['data']['projects']), 1)
         for args in [('apply', '--user', '--all'), ('plan', '--user', '--project', self.project), ('doctor', '--user', '--all'),
@@ -117,7 +117,7 @@ class UserScopeTests(Fixture):
         before = self.snapshot()
         self.assertEqual(self.call('apply', '--all', code=4)['error']['code'], 'target.collision')
         self.assertEqual(before, self.snapshot())
-        self.assertEqual(links(self.project), ['.agents/skills/beta', '.claude/skills/beta'], 'the project change is preflighted with the personal one')
+        self.assertEqual(links(self.project), ['.agents/skills/beta', '.claude/skills/beta', '.gemini/skills/beta'], 'the project change is preflighted with the personal one')
         occupied = self.personal / '.agents/skills/beta'
         occupied.mkdir(parents=True)
         (occupied / 'mine').write_text('preserve')
@@ -200,7 +200,7 @@ class UserScopeTests(Fixture):
         self.assertEqual(self.call('install', BETA, '--user', code=8)['error']['code'], 'recovery.required')
         self.call('recover', '--complete')
         self.assertTrue(self.call('doctor', '--all', '--check')['data']['healthy'])
-        self.assertEqual((links(self.project), links(self.personal)), (['.agents/skills/beta'], ['.agents/skills/alpha', '.claude/skills/alpha']))
+        self.assertEqual((links(self.project), links(self.personal)), (['.agents/skills/beta'], ['.agents/skills/alpha', '.claude/skills/alpha', '.gemini/skills/alpha']))
         controls = {name: (self.home / name).read_bytes() for name in ('user.json', 'user.lock.json', 'state.json')}
         for label in ('manifest', 'lock'):
             with self.subTest(checkpoint=label):
@@ -209,7 +209,7 @@ class UserScopeTests(Fixture):
                 self.assertEqual((pending['operation'], sorted(entry['role'] for entry in pending['files'])), ('install', ['user_declaration', 'user_lock']))
                 self.call('recover', '--rollback')
                 self.assertEqual({name: (self.home / name).read_bytes() for name in controls}, controls)
-                self.assertEqual((links(self.project), links(self.personal)), (['.agents/skills/beta'], ['.agents/skills/alpha', '.claude/skills/alpha']))
+                self.assertEqual((links(self.project), links(self.personal)), (['.agents/skills/beta'], ['.agents/skills/alpha', '.claude/skills/alpha', '.gemini/skills/alpha']))
 
     def test_recovery_preserves_user_declaration_and_replaced_link(self):
         self.install(ALPHA, user=True)
@@ -238,21 +238,21 @@ class UserScopeTests(Fixture):
         target = store.location(self.home, row['payload_digest'], 'alpha')[1]
         self.call('user', 'unregister', '--keep-links')
         self.assertIsNone(json.loads((self.home / 'state.json').read_text(encoding='utf-8')).get('user'))
-        self.assertEqual(links(self.personal), ['.agents/skills/alpha', '.claude/skills/alpha'])
+        self.assertEqual(links(self.personal), ['.agents/skills/alpha', '.claude/skills/alpha', '.gemini/skills/alpha'])
         self.call('user', 'register', '--user-home', self.personal)
         self.assertEqual(self.user_links(), [])
-        for agent in ('codex', 'claude'):
+        for agent in ('codex', 'claude', 'gemini'):
             args = ('link', 'adopt', '--user', '--skill', 'alpha', '--target', agent, '--expect-source', target)
             preview = self.call(*args, '--dry-run')
             self.call(*args, '--expect-plan-hash', preview['data']['plan_hash'])
         self.assertFalse(self.call('apply', '--user')['changed'])
-        self.assertEqual(self.user_links(), ['.agents/skills/alpha', '.claude/skills/alpha'])
+        self.assertEqual(self.user_links(), ['.agents/skills/alpha', '.claude/skills/alpha', '.gemini/skills/alpha'])
         self.call('user', 'unregister')
         self.assertEqual(links(self.personal), [])
         shown = self.call('user', 'show')['data']
         self.assertEqual((shown['registered'], shown['manifest']['skills']), (False, [dict(source=TAP, id='alpha')]))
         self.call('user', 'register', '--user-home', self.personal, '--apply')
-        self.assertEqual(links(self.personal), ['.agents/skills/alpha', '.claude/skills/alpha'])
+        self.assertEqual(links(self.personal), ['.agents/skills/alpha', '.claude/skills/alpha', '.gemini/skills/alpha'])
         # A moved project selected beside the healthy personal scope refuses typed before unlocked preparation observes it.
         self.install(BETA)
         parked = self.project.rename(self.base / 'moved project')
@@ -272,7 +272,7 @@ class UserScopeTests(Fixture):
         self.assertEqual([blocker['code'] for blocker in self.call('plan', '--user')['data']['blockers']], ['user.unavailable'])
         self.assertEqual(before, self.snapshot())
         self.call('user', 'unregister', '--keep-links')
-        self.assertEqual(links(moved), ['.agents/skills/alpha', '.claude/skills/alpha'])
+        self.assertEqual(links(moved), ['.agents/skills/alpha', '.claude/skills/alpha', '.gemini/skills/alpha'])
         self.assertEqual(self.call('plan', '--user', code=4)['error']['code'], 'user.not_registered')
 
 

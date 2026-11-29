@@ -67,7 +67,8 @@
                     "target": {
                       "enum": [
                         "claude",
-                        "codex"
+                        "codex",
+                        "gemini"
                       ]
                     },
                     "link_text": {
@@ -94,7 +95,8 @@
                     "agent": {
                       "enum": [
                         "claude",
-                        "codex"
+                        "codex",
+                        "gemini"
                       ]
                     },
                     "name": {
@@ -156,7 +158,8 @@
                     "target": {
                       "enum": [
                         "claude",
-                        "codex"
+                        "codex",
+                        "gemini"
                       ]
                     },
                     "link_text": {
@@ -284,11 +287,43 @@
                     "agent": {
                       "enum": [
                         "claude",
-                        "codex"
+                        "codex",
+                        "gemini"
                       ]
                     },
                     "name": {
                       "type": "string"
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{64}$"
+                    }
+                  }
+                }
+              },
+              "discovery_manifests": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "agent",
+                    "kind",
+                    "sha256"
+                  ],
+                  "properties": {
+                    "agent": {
+                      "enum": [
+                        "claude",
+                        "codex",
+                        "gemini"
+                      ]
+                    },
+                    "kind": {
+                      "enum": [
+                        "skills",
+                        "agents"
+                      ]
                     },
                     "sha256": {
                       "type": "string",

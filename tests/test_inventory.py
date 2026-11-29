@@ -80,7 +80,7 @@ class InventoryTests(Fixture):
         self.assertEqual((data['source_mode'], data['network'], data['scope'], data['complete']), ('tap', 'none', 'selected_consumer', True))
         self.assertEqual(data['consumers'], [dict(root=str(self.project), scope='project', available=True, declaration_basis='live_declaration',
                                                   error=None, mode='pinned', reproducible=True)])
-        self.assertEqual(sorted(row['agent'] for row in data['rows']), ['claude', 'codex'])
+        self.assertEqual(sorted(row['agent'] for row in data['rows']), ['claude', 'codex', 'gemini'])
         for row in data['rows']:
             self.assertEqual(row['status'], 'managed_converged', row)
             self.assertEqual((row['skill'], row['name'], row['source'], row['package_path']),
@@ -113,7 +113,7 @@ class InventoryTests(Fixture):
         other = self.registered_copy('registered only')
         data = self.observe('inventory', '--project', other)
         self.assertEqual(sorted((row['agent'], row['status'], row['owned'], row['actual']['type']) for row in data['rows']),
-                         [('claude', 'declared_not_deployed', False, 'missing'), ('codex', 'declared_not_deployed', False, 'missing')])
+                         [('claude', 'declared_not_deployed', False, 'missing'), ('codex', 'declared_not_deployed', False, 'missing'), ('gemini', 'declared_not_deployed', False, 'missing')])
         skills = other / '.agents/skills'
         skills.mkdir(parents=True)
         external = self.base / 'external'
@@ -123,7 +123,7 @@ class InventoryTests(Fixture):
         (other / '.claude/skills/alpha').mkdir(parents=True)
         (other / '.claude/skills/alpha/mine').write_text('preserve')
         data = self.observe('inventory', '--project', other, '--include-unmanaged')
-        self.assertEqual(len(data['rows']), 3)
+        self.assertEqual(len(data['rows']), 4)
         neighbor = next(row for row in data['rows'] if row['name'] == 'neighbor')
         self.assertEqual((neighbor['status'], neighbor['skill'], neighbor['source'], neighbor['artifact'], neighbor['owned'], neighbor['origin'], neighbor['content_mode'], neighbor['agent']),
                          ('unmanaged_present', None, None, None, False, 'unmanaged', 'unknown', 'codex'))
@@ -152,7 +152,7 @@ class InventoryTests(Fixture):
         self.assertFalse(data['complete'])
         consumer = data['consumers'][0]
         self.assertEqual((consumer['available'], consumer['declaration_basis'], consumer['error']['code']), (False, 'cached_pinned_selection', 'project.unavailable'))
-        self.assertEqual(len(data['rows']), 2)
+        self.assertEqual(len(data['rows']), 3)
         for row in data['rows']:
             self.assertEqual((row['status'], row['declaration_basis'], row['skill'], row['artifact']['payload_digest'], row['actual']['type'], row['compatibility']),
                              ('unavailable_consumer', 'cached_pinned_selection', ALPHA, lock['payload_digest'], 'unknown', 'unspecified'))
@@ -162,7 +162,7 @@ class InventoryTests(Fixture):
         self.call('source', 'dev-link', ALPHA, '--project', self.project, '--authoring-root', self.source)
         data = self.observe('inventory')
         self.assertEqual((data['consumers'][0]['mode'], data['consumers'][0]['reproducible'], data['complete']), ('dev-link', False, True))
-        self.assertEqual(len(data['rows']), 2)
+        self.assertEqual(len(data['rows']), 3)
         for row in data['rows']:
             self.assertEqual((row['content_mode'], row['status'], row['compatibility'], row['artifact']['payload_digest']),
                              ('dev_link', 'managed_converged', 'unspecified', self.lock_row()['payload_digest']))
@@ -181,10 +181,11 @@ class InventoryTests(Fixture):
             ('project', 'claude', VENDOR_ALPHA, vendor.as_uri(), 'managed_converged'),
             ('project', 'codex', ALPHA, self.upstream.as_uri(), 'managed_converged'),
             ('user', 'claude', VENDOR_ALPHA, vendor.as_uri(), 'managed_converged'),
-            ('user', 'codex', VENDOR_ALPHA, vendor.as_uri(), 'managed_converged')])
+            ('user', 'codex', VENDOR_ALPHA, vendor.as_uri(), 'managed_converged'),
+            ('user', 'gemini', VENDOR_ALPHA, vendor.as_uri(), 'managed_converged')])
         self.assertNotEqual(self.pick(data['rows'], 'codex')['artifact']['payload_digest'], self.pick(data['rows'], 'claude', VENDOR_ALPHA)['artifact']['payload_digest'])
         where = self.observe('skill', 'where-used', VENDOR_ALPHA)
-        self.assertEqual(sorted((row['scope'], row['agent']) for row in where['rows']), [('project', 'claude'), ('user', 'claude'), ('user', 'codex')])
+        self.assertEqual(sorted((row['scope'], row['agent']) for row in where['rows']), [('project', 'claude'), ('user', 'claude'), ('user', 'codex'), ('user', 'gemini')])
         self.assertEqual([(row['scope'], row['agent']) for row in self.observe('skill', 'where-used', ALPHA)['rows']], [('project', 'codex')])
         narrow = self.observe('skill', 'where-used', VENDOR_ALPHA, '--scope', 'user', '--agent', 'codex')
         self.assertEqual([(row['root'], row['agent']) for row in narrow['rows']], [(str(self.personal), 'codex')])
@@ -204,14 +205,14 @@ class InventoryTests(Fixture):
         metadata_bytes = (self.source / 'skills/beta/mask-skill.json').stat().st_size
         self.assertEqual(full['work'], dict(declarations_read=1, declaration_bytes_read=2 * len(declaration), locks_read=1, lock_bytes_read=2 * len(lock),
                                             payload_files_read=1, payload_bytes_read=metadata_bytes, git_scans=0,
-                                            directories_enumerated=0, leaves_inspected=4))
+                                            directories_enumerated=0, leaves_inspected=6))
         excluded, selected = self.pick(full['rows'], 'claude', BETA), self.pick(full['rows'], 'codex', BETA)
         self.assertEqual((excluded['status'], excluded['compatibility'], excluded['owned']), ('inapplicable', 'excluded_by_metadata', False))
         self.assertEqual((selected['status'], selected['compatibility']), ('managed_converged', 'selected'))
         page = self.observe('inventory', '--limit', '1')
-        self.assertEqual((page['total_rows'], page['next_offset'], page['rows'], page['work']), (4, 1, full['rows'][:1], full['work']))
-        last = self.observe('inventory', '--offset', '3', '--limit', '2')
-        self.assertEqual((last['rows'], last['next_offset']), (full['rows'][3:], None))
+        self.assertEqual((page['total_rows'], page['next_offset'], page['rows'], page['work']), (6, 1, full['rows'][:1], full['work']))
+        last = self.observe('inventory', '--offset', '5', '--limit', '2')
+        self.assertEqual((last['rows'], last['next_offset']), (full['rows'][5:], None))
         narrow = self.observe('skill', 'where-used', ALPHA, '--agent', 'codex', '--scope', 'project')
         self.assertEqual((len(narrow['rows']), narrow['work']['leaves_inspected'], narrow['work']['declarations_read'], narrow['work']['payload_files_read']), (1, 1, 1, 0))
         self.assertEqual(self.observe('inventory', '--limit', '0', code=2)['code'], 'invocation.invalid')

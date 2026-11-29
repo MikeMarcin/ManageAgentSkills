@@ -19,7 +19,8 @@
       "items": {
         "enum": [
           "claude",
-          "codex"
+          "codex",
+          "gemini"
         ]
       }
     },
@@ -58,7 +59,8 @@
             "items": {
               "enum": [
                 "claude",
-                "codex"
+                "codex",
+                "gemini"
               ]
             }
           },

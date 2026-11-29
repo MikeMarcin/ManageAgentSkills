@@ -96,7 +96,8 @@
           "target": {
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "gemini"
             ]
           },
           "before": {
@@ -532,7 +533,8 @@
           "agent": {
             "enum": [
               "claude",
-              "codex"
+              "codex",
+              "gemini"
             ]
           },
           "name": {
@@ -553,6 +555,55 @@
           "repair": {
             "const": true,
             "description": "Explicit ensure repair; backup observed before bytes before replacement. Runtime restricts this to non-null before/after role transitions."
+          }
+        }
+      }
+    },
+    "discovery_manifests": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "root",
+          "relative",
+          "agent",
+          "kind",
+          "before",
+          "after"
+        ],
+        "properties": {
+          "root": {
+            "type": "string"
+          },
+          "relative": {
+            "type": "string"
+          },
+          "agent": {
+            "enum": [
+              "claude",
+              "codex",
+              "gemini"
+            ]
+          },
+          "kind": {
+            "enum": [
+              "skills",
+              "agents"
+            ]
+          },
+          "before": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "after": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }

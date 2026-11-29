@@ -346,7 +346,8 @@ def finish_receipt(home, intent, policy):
             c.parents_safe(root, path)
         if (c.read_text(home / 'state.json', 'state', missing=True) != pending['after_state_text'] or
                 any(fs.link_value(path) != expected for path, expected in (retained | removed).items()) or
-                any(workflow.current_text(entry) != entry['after'] for entry in pending.get('native_roles', []))):
+                any(workflow.current_text(entry) != entry['after'] for entry in pending.get('native_roles', [])) or
+                any(c.read_text(Path(entry['root']) / entry['relative'], missing=True) != entry['after'] for entry in pending.get('discovery_manifests', []))):
             pending_guard(home)
         fs.check_final_controls(pending, home, 'after')
         restore_journal(home, pending, 'after')

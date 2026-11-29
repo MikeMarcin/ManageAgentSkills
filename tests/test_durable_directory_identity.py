@@ -269,7 +269,7 @@ class NativeDurableIdentityTests(NativeIdentityFixture):
         for _, root, selection in self.scopes:
             self.approved('compatibility', 'override', 'fixture/alpha', *selection, '--agent', 'claude', '--reason', 'Fixture review')
             self.assertTrue((root / '.claude/skills/alpha').is_symlink())
-        self.publish('Specific metadata', agents=['codex'])
+        self.publish('Specific metadata', agents=['codex', 'gemini'])
         self.device_cli('tap', 'fetch', 'fixture')
         self.device_cli('upgrade', '--all', '--no-update')
         self.commit_controls()
@@ -305,7 +305,7 @@ class NativeDurableIdentityTests(NativeIdentityFixture):
             self.assertEqual(path.read_bytes(), locks[root])
         print('renumbered local registration/status exit 0, overrides and integrations active, controls byte-identical', flush=True)
 
-        commit = self.publish('Durable upgrade native', agents=['claude', 'codex'])
+        commit = self.publish('Durable upgrade native', agents=['claude', 'codex', 'gemini'])
         self.verify_fleet_upgrade(commit)
         self.assert_binding_unchanged(binding)
         snapshots = self.controls()

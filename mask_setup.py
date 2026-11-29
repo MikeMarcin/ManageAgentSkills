@@ -475,7 +475,7 @@ def validate_journal(pending):
             if row['sha256'] is not None and (not isinstance(row['sha256'], str) or not workflow.HEX_RE.fullmatch(row['sha256'])):
                 c.fail('recovery.conflict', 'Unsafe pending setup input.', 8)
     if facts['phase'] == 'launched':
-        if 'lock' in facts or 'native_roles' in pending or pending['before_state'] != pending['after_state']:
+        if 'lock' in facts or 'native_roles' in pending or 'discovery_manifests' in pending or pending['before_state'] != pending['after_state']:
             c.fail('recovery.conflict', 'A launched setup journal cannot carry effects.', 8)
         return
     if 'lock' not in facts:
@@ -521,6 +521,8 @@ def frozen_publication(pending):
     root = facts['root']
     if any(entry['root'] != root or entry['skill'] != facts['skill'] for entry in pending.get('native_roles', [])):
         return False
+    if any(entry['root'] != root or entry['kind'] != 'agents' for entry in pending.get('discovery_manifests', [])):
+        return False
     import copy
     before, after = copy.deepcopy(pending['before_state']), copy.deepcopy(pending['after_state'])
     before['generation'] = after['generation']
@@ -535,7 +537,22 @@ def frozen_publication(pending):
             expected_roles[entry['relative']] = new.get('native_roles', {}).get(entry['relative'])
     if expected_roles != new.get('native_roles', {}):
         return False
-    old['native_roles'] = new.get('native_roles', {})
+    expected_manifests = dict(old.get('discovery_manifests', {}))
+    for entry in pending.get('discovery_manifests', []):
+        if entry['after'] is None:
+            expected_manifests.pop(entry['relative'], None)
+        else:
+            expected_manifests[entry['relative']] = new.get('discovery_manifests', {}).get(entry['relative'])
+    if expected_manifests != new.get('discovery_manifests', {}):
+        return False
+    if new.get('native_roles'):
+        old['native_roles'] = new['native_roles']
+    else:
+        old.pop('native_roles', None)
+    if new.get('discovery_manifests'):
+        old['discovery_manifests'] = new['discovery_manifests']
+    else:
+        old.pop('discovery_manifests', None)
     return before == after
 
 

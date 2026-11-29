@@ -14,7 +14,7 @@ def is_pinned(record):
 
 
 def validate_record(record):
-    c.fields(record, ('root', 'root_identity', 'last_manifest', 'last_manifest_digest', 'last_source_revision', 'links', 'mode', 'last_lock'), ('dev_links', 'native_roles', 'profiles'), family='state')
+    c.fields(record, ('root', 'root_identity', 'last_manifest', 'last_manifest_digest', 'last_source_revision', 'links', 'mode', 'last_lock'), ('dev_links', 'native_roles', 'discovery_manifests', 'profiles'), family='state')
     if record['last_source_revision'] is not None:
         c.fail('state.invalid', 'Pinned records require exact lock identities, not a shared revision.')
     declaration = r.selection(record['last_manifest'])
@@ -296,12 +296,14 @@ def unrelated_upgrade_head(pending, root, expected, actual):
         return False
     # Protect workflow inputs and the exact managed destinations, not unrelated
     # user-authored skills elsewhere in the same agent discovery directory.
-    paths = {'.mask.json', '.mask.lock.json', '.mask', 'AGENTS.md',
-             '.codex/config.toml', '.claude/settings.json', '.claude/settings.local.json'}
+    paths = {'.mask.json', '.mask.lock.json', '.mask', 'AGENTS.md', 'GEMINI.md',
+             '.codex/config.toml', '.claude/settings.json', '.claude/settings.local.json',
+             '.gemini/settings.json', '.agents/skills.json', '.agents/agents.json'}
     for side in ('before_state', 'after_state'):
         record = c.consumer_records(pending[side]).get(str(root), {})
         paths.update(record.get('links', {}))
         paths.update(record.get('native_roles', {}))
+        paths.update(record.get('discovery_manifests', {}))
     # Walk the range, not just endpoints: reverted relevant changes still refuse.
     changed = c.git_frozen(root, 'log', '--format=%H', '--full-history', old + '..' + new,
                            '--', *(':(literal)' + path for path in sorted(paths)))

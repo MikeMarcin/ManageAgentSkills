@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import mask_adapters as adapters
 import mask_core as c
 import mask_fs as fs
 
@@ -120,7 +121,7 @@ def integration(args, output, home):
     if args.command == 'integration.inspect':
         import mask_integration as integrations
         state = c.state(c.read_json(home / 'state.json', 'state', default=c.empty_state()))
-        if getattr(args, 'agent', None) not in (None, 'claude', 'codex'):
+        if getattr(args, 'agent', None) not in (None, *adapters.BY_ID):
             c.fail('invocation.invalid', 'Choose a supported agent.', 2)
         root = integrations.host_root(home) if getattr(args, 'agent', None) and not getattr(args, 'project', None) else c.project_root(getattr(args, 'project', None))
         record = state['projects'].get(str(root))

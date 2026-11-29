@@ -253,7 +253,7 @@ class SetupV2(SetupFixture):
         self.assertEqual(run['error']['code'], 'setup.failed', run)
         self.assertTrue(run['changed'])
         self.assertEqual(run['transaction'], 'committed')
-        self.assertEqual(len(self.links()), 2)
+        self.assertEqual(len(self.links()), 3)
         self.assertEqual(self.launches(), 1)
 
     def test_one_terminal_review_and_decline_preserve_consumers(self):
@@ -287,7 +287,7 @@ raise SystemExit(mask.main(sys.argv[2:]))
         self.assertEqual(self.machine('recover', '--complete')['error']['code'], 'setup.unverified')
         self.assertTrue(self.machine('recover', '--rollback')['ok'])
         self.assertEqual(self.launches(), 1)
-        self.assertEqual(len(self.links()), 2)
+        self.assertEqual(len(self.links()), 3)
 
     def test_agent_setter_reviews_new_generated_roles_before_selection_change(self):
         self.reviewed('install', 'implement-rfc', '--agent', 'codex')

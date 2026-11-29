@@ -224,7 +224,7 @@ class ReadmeRecipes(PublicFixture):
         for command in APPROVE_TAP + IN_YOUR_PROJECT + MAKE_EVERYTHING_WORK:
             run = self.shell(command)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertEqual(self.links(self.project), ['.agents/skills/code-simplifier', '.claude/skills/code-simplifier'])
+        self.assertEqual(self.links(self.project), ['.agents/skills/code-simplifier', '.claude/skills/code-simplifier', '.gemini/skills/code-simplifier'])
         self.assertTrue((self.project / '.mask.lock.json').is_file())
         self.assertFalse((self.project / '.mask/skill-config/implement-rfc').exists())
 
@@ -241,7 +241,7 @@ class ReadmeRecipes(PublicFixture):
         repaired = self.shell(EVERYDAY['Restore pinned setup, or review an interrupted setup'])
         self.assertEqual(repaired.returncode, 0, repaired.stderr)
         self.assertNotIn('[y/N]', repaired.stdout + repaired.stderr)
-        self.assertEqual(self.links(self.project), ['.agents/skills/alpha', '.claude/skills/alpha'])
+        self.assertEqual(self.links(self.project), ['.agents/skills/alpha', '.claude/skills/alpha', '.gemini/skills/alpha'])
 
     def test_everyday_commands(self):
         replayed = set()
@@ -258,11 +258,11 @@ class ReadmeRecipes(PublicFixture):
             path.write_text(path.read_text(encoding='utf-8') + text + '\n', encoding='utf-8', newline='\n')
             return self.publish(text)
 
-        alpha = ['.agents/skills/alpha', '.claude/skills/alpha']
+        alpha = ['.agents/skills/alpha', '.claude/skills/alpha', '.gemini/skills/alpha']
         run('Add a skill here', ID='alpha')
         run('Add a personal skill', ID='alpha')
         run('Add a skill here', ID='beta')
-        self.assertEqual(self.links(self.project), sorted(alpha + ['.agents/skills/beta', '.claude/skills/beta']))
+        self.assertEqual(self.links(self.project), sorted(alpha + ['.agents/skills/beta', '.claude/skills/beta', '.gemini/skills/beta']))
         self.assertEqual(self.links(self.personal), alpha)
         self.assertIn('beta', run("Show this checkout's skills").stdout)
         self.assertIn('alpha', run('Show personal skills').stdout)
@@ -286,7 +286,7 @@ class ReadmeRecipes(PublicFixture):
         bundle = {'TAP/BUNDLE': f'{TAP}/rfc'}
         self.assertIn(f'{TAP}/beta', run('Inspect a named bundle', **bundle).stdout)
         run('Install a named bundle here', **bundle)
-        self.assertEqual(self.links(self.project), sorted(alpha + ['.agents/skills/beta', '.claude/skills/beta']))
+        self.assertEqual(self.links(self.project), sorted(alpha + ['.agents/skills/beta', '.claude/skills/beta', '.gemini/skills/beta']))
         run('Review bundle membership and member versions', **bundle)
         run('Uninstall a bundle contribution here', **bundle)
         self.assertEqual(self.links(self.project), alpha, 'alpha was installed by hand, so it stays')

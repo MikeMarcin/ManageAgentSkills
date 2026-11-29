@@ -124,7 +124,7 @@ class StoreTargetedLinks(Fixture):
         self.git(self.source, 'remote', 'set-url', 'origin', str(self.upstream))
         self.call('tap', 'add', TAP, self.upstream, '--checkout', self.source)
         self.assertEqual(json.loads((self.home / 'config.json').read_text(encoding='utf-8'))['sources'][TAP]['authoring'], str(self.source))
-        project_links = [self.project / '.claude/skills/alpha', self.project / '.agents/skills/alpha']
+        project_links = [self.project / '.claude/skills/alpha', self.project / '.agents/skills/alpha', self.project / '.gemini/skills/alpha']
 
         self.install('alpha')
         self.assertEqual(self.assert_store_links(), set(project_links))
@@ -144,11 +144,17 @@ class StoreTargetedLinks(Fixture):
 
         self.call('project', 'set-agents', ALPHA, 'claude', '--project', self.project, '--apply')
         self.assertNotIn(project_links[1], self.assert_store_links())
-        # Pinned adoption: restore all agents in the declaration only, place the exact store link by hand, then adopt it.
+        # Pinned adoption: restore all agents in the declaration only, place the exact store links by hand, then adopt them.
         self.call('project', 'set-agents', ALPHA, '--inherit', '--project', self.project)
         os.symlink(os.readlink(project_links[0]), project_links[1], target_is_directory=True)
+        project_links[2].parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(os.readlink(project_links[0]), project_links[2], target_is_directory=True)
         self.call('link', 'adopt', '--project', self.project, '--skill', 'alpha', '--target', 'codex', '--expect-source', project_links[0].resolve())
+        self.call('link', 'adopt', '--project', self.project, '--skill', 'alpha', '--target', 'gemini', '--expect-source', project_links[0].resolve())
         self.assertIn(project_links[1], self.assert_store_links())
+        self.assertIn(project_links[2], self.assert_store_links())
+        # apply reconciles the Gemini discovery manifest (.agents/skills.json) without touching adopted links.
+        self.call('apply', '--project', self.project)
         self.assertFalse(self.call('apply', '--project', self.project)['changed'])
 
         # A crash at the link checkpoint recovers to store links either way.

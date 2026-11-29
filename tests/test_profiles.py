@@ -109,7 +109,7 @@ class PortableProfileTests(ProfileFixture):
         profile = self.export()
         frozen = self.export('frozen', '--freeze-agents')
         self.assertEqual(self.document(profile / 'selection.json')['skills'][0]['agents'], 'all')
-        self.assertEqual(self.document(frozen / 'selection.json')['skills'][0]['agents'], ['claude', 'codex'])
+        self.assertEqual(self.document(frozen / 'selection.json')['skills'][0]['agents'], ['claude', 'codex', 'gemini'])
         self.assertEqual(self.document(profile / 'selection.lock.json')['packages'], self.document(frozen / 'selection.lock.json')['packages'])
         home, personal, env = self.other_machine()
         self.approve(env=env)

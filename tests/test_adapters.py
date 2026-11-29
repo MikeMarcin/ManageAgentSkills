@@ -13,7 +13,7 @@ from tests.support import ENTRY
 
 class AdapterTests(unittest.TestCase):
     def test_runtime_paths_capabilities_and_scope_contract(self):
-        self.assertEqual(set(adapters.BY_ID), {'claude', 'codex'})
+        self.assertEqual(set(adapters.BY_ID), {'claude', 'codex', 'gemini'})
         self.assertEqual(mask.ADAPTERS, c.ADAPTERS)
         self.assertEqual(c.ADAPTERS, adapters.paths())
         _, leaves = __import__('tests.engine_cli', fromlist=['make_parser']).make_parser()

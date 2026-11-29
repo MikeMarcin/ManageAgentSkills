@@ -24,17 +24,17 @@ class FreshScopes(EngineFixture):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertFalse(self.parses_as_result_envelope(run.stdout))
         self.assertIn(f'+ {TAP}/alpha', run.stdout)
-        self.assertEqual(links(self.project), ['.agents/skills/alpha', '.claude/skills/alpha'])
+        self.assertEqual(links(self.project), ['.agents/skills/alpha', '.claude/skills/alpha', '.gemini/skills/alpha'])
         # RFC-MASK-0021: a fresh declaration on a tap catalog machine is a v2 selection of the fixture tap.
         self.assertEqual(json.loads((self.project / '.mask.json').read_text(encoding='utf-8')),
                          dict(schema_version=2, sources={TAP: dict(repository=self.upstream.as_uri(), packages='skills')},
-                              default_agents=['claude', 'codex'], skills=[dict(source=TAP, id='alpha')]))
+                              default_agents=['claude', 'codex', 'gemini'], skills=[dict(source=TAP, id='alpha')]))
         registered = self.machine('project', 'list')['data']['projects']
         self.assertEqual([entry['root'] for entry in registered], [str(self.project)])
         listing = self.human('list')
         self.assertEqual(listing.returncode, 0, listing.stderr)
         self.assertIn('alpha', listing.stdout)
-        self.assertIn('all 2 links in place', listing.stdout)
+        self.assertIn('all 3 links in place', listing.stdout)
 
     def test_dry_run_from_fresh_project_writes_nothing(self):
         # A dry run never fetches; the machine's tap cache is acquired first, as the live checkout used to exist. The scope stays fresh.
@@ -50,12 +50,12 @@ class FreshScopes(EngineFixture):
     def test_install_user_from_fresh_personal_scope_leaves_project_alone(self):
         run = self.human('install', 'alpha', '--user', cwd=self.base)
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertEqual(links(self.personal), ['.agents/skills/alpha', '.claude/skills/alpha'])
+        self.assertEqual(links(self.personal), ['.agents/skills/alpha', '.claude/skills/alpha', '.gemini/skills/alpha'])
         self.assertFalse((self.project / '.mask.json').exists())
         self.assertEqual(json.loads((self.home / 'user.json').read_text(encoding='utf-8'))['skills'], [dict(source=TAP, id='alpha')])
         listing = self.machine('list', '--user', cwd=self.base)['data']
         self.assertEqual([row['skill'] for row in listing['skills']], [TAP + '/alpha'])
-        self.assertEqual(listing['links'], dict(expected=2, linked=2))
+        self.assertEqual(listing['links'], dict(expected=3, linked=3))
 
     def test_reinstall_and_second_scope_are_independent_no_ops(self):
         self.assertTrue(self.machine('install', 'alpha')['ok'])
@@ -66,11 +66,11 @@ class FreshScopes(EngineFixture):
         self.assertFalse(again['would_change'])
         self.assertEqual(again['data']['already'], [TAP + '/alpha'])
         self.assertEqual((self.home / 'state.json').read_text(encoding='utf-8'), state_before)
-        self.assertEqual(links(self.personal), ['.agents/skills/beta', '.claude/skills/beta'])
+        self.assertEqual(links(self.personal), ['.agents/skills/beta', '.claude/skills/beta', '.gemini/skills/beta'])
         removed = self.machine('remove', 'alpha')
         self.assertTrue(removed['changed'])
         self.assertEqual(links(self.project), [])
-        self.assertEqual(links(self.personal), ['.agents/skills/beta', '.claude/skills/beta'])
+        self.assertEqual(links(self.personal), ['.agents/skills/beta', '.claude/skills/beta', '.gemini/skills/beta'])
         self.assertEqual(json.loads((self.home / 'user.json').read_text(encoding='utf-8'))['skills'], [dict(source=TAP, id='beta')])
 
     def test_remove_without_registration_and_unknown_skill_are_precise(self):
@@ -81,7 +81,7 @@ class FreshScopes(EngineFixture):
         unknown = self.machine('install', 'nothere')
         self.assertFalse(unknown['ok'])
         self.assertEqual(unknown['error']['code'], 'skill.unknown')
-        self.assertEqual(links(self.project), ['.agents/skills/alpha', '.claude/skills/alpha'])
+        self.assertEqual(links(self.project), ['.agents/skills/alpha', '.claude/skills/alpha', '.gemini/skills/alpha'])
 
     def test_json_is_one_document_and_human_errors_go_to_stderr(self):
         run = self.raw('install', 'alpha', '--json')
@@ -112,7 +112,7 @@ class PinnedScopes(EngineFixture):
         run = self.human('install', 'implement-rfc', '--agent', 'claude')
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertNotIn('selection.command_unsupported', run.stderr)
-        self.assertEqual(links(self.project), ['.agents/skills/alpha', '.agents/skills/beta', '.claude/skills/beta', '.claude/skills/implement-rfc'])
+        self.assertEqual(links(self.project), ['.agents/skills/alpha', '.agents/skills/beta', '.claude/skills/beta', '.claude/skills/implement-rfc', '.gemini/skills/beta'])
         after = self.rows()
         self.assertEqual({key: after[key] for key in before}, before)
         bindings = {row['id']: row for row in json.loads((self.project / '.mask.json').read_text(encoding='utf-8'))['skills']}
@@ -120,14 +120,14 @@ class PinnedScopes(EngineFixture):
         self.assertEqual(bindings['implement-rfc'].get('agents'), ['claude'])
         listing = self.machine('list')['data']
         states = {row['skill']: row['states'] for row in listing['skills']}
-        self.assertEqual(states[TAP + '/alpha'], dict(claude='excluded', codex='linked'))
-        self.assertEqual(states[TAP + '/implement-rfc'], dict(claude='linked', codex='excluded'))
+        self.assertEqual(states[TAP + '/alpha'], dict(claude='excluded', codex='linked', gemini='excluded'))
+        self.assertEqual(states[TAP + '/implement-rfc'], dict(claude='linked', codex='excluded', gemini='excluded'))
         again = self.machine('install', 'implement-rfc')
         self.assertFalse(again['would_change'])
         self.assertEqual(bindings['implement-rfc'], {row['id']: row for row in json.loads((self.project / '.mask.json').read_text(encoding='utf-8'))['skills']}['implement-rfc'])
         removed = self.machine('remove', 'implement-rfc')
         self.assertTrue(removed['changed'])
-        self.assertEqual(links(self.project), ['.agents/skills/alpha', '.agents/skills/beta', '.claude/skills/beta'])
+        self.assertEqual(links(self.project), ['.agents/skills/alpha', '.agents/skills/beta', '.claude/skills/beta', '.gemini/skills/beta'])
         self.assertEqual(self.rows(), before)
         self.assertEqual(json.loads((self.project / '.mask.json').read_text(encoding='utf-8')), declaration)
 
@@ -170,7 +170,7 @@ class PinnedScopes(EngineFixture):
         qualified = self.machine('install', 'other/alpha', '--user', cwd=self.base)
         self.assertTrue(qualified['ok'], qualified)
         self.assertEqual(qualified['data']['network'], 'none')
-        self.assertEqual(links(self.personal), ['.agents/skills/alpha', '.claude/skills/alpha'])
+        self.assertEqual(links(self.personal), ['.agents/skills/alpha', '.claude/skills/alpha', '.gemini/skills/alpha'])
         self.assertEqual([row['source'] for row in json.loads((self.home / 'user.lock.json').read_text(encoding='utf-8'))['packages']], ['other'])
         self.assertEqual(self.rows().keys(), {'alpha', 'beta'})
         self.assertEqual(links(self.project), project_links)
