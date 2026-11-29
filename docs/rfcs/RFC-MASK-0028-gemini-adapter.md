@@ -1,7 +1,7 @@
 ---
 id: "RFC-MASK-0028"
 title: "Gemini adapter for Gemini CLI and Antigravity"
-status: "Implementing"
+status: "Auto-Verified"
 ---
 
 # Gemini adapter for Gemini CLI and Antigravity
@@ -43,4 +43,4 @@ Antigravity skips directory-level symlinks under workspace `.agents/skills/` and
 - **RFC-MASK-0028-AC03** — Passive `gemini` native role validation accepts valid `.gemini/agents/*.md` frontmatter (including YAML list `tools`), rejects active/unknown fields, deploys/removes `.gemini/agents/*.md` alongside owned `.agents/agents.json` / `~/.gemini/config/agents.json`, and `mask integration enable --agent gemini` manages `.gemini/settings.json` `SessionStart` hooks.
 - **RFC-MASK-0028-AC04** — Full `ManageAgentSkills` test suite and documentation gate (`scripts/run_tests.py`, `scripts/verify_documentation.py`) pass with updated guides and zero regressions.
 
-Closeout: [MASK-0157](../issues/30-in-progress/MASK-0157-gemini-adapter.md).
+Closeout: [MASK-0157](../issues/60-done/MASK-0157-gemini-adapter.md).
