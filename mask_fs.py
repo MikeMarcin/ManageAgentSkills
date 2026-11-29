@@ -7,7 +7,6 @@ from pathlib import Path
 
 import mask_core as c
 import mask_adapters as adapters
-import mask_store as store
 import mask_pinned as pinned
 import mask_resolve as resolve
 import mask_workflow as workflow
@@ -52,6 +51,7 @@ def creation_link_text(source):
 
 
 def project_artifact_location(root, row):
+    import mask_store as store
     return store.location(root, row['payload_digest'], row['id'], store_path=ANTIGRAVITY.project_skill_store,
                           check_parents=False)
 
@@ -86,6 +86,7 @@ def check_project_discovery_development(root, live):
 
 
 def missing_project_artifacts(root, rows):
+    import mask_store as store
     for row in rows:
         artifact, target = project_artifact_location(root, row)
         c.parents_safe(root, artifact)
@@ -130,6 +131,7 @@ def project_discovery_preflight(pending, home):
 
 
 def retained_project_artifacts(pending, home):
+    import mask_store as store
     active = {project_artifact_location(root, row)[1]
               for root, _, _, rows, _ in journaled_project_discovery(pending, home, 'before') for row in rows}
     retained = []
@@ -195,6 +197,7 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
     after = copy.deepcopy(state)
     links, actions, blockers, observations = [], [], [], []
     import mask_selection as selection
+    import mask_store as store
     policy_value = selection.policy(selection_policy) if selection_policy is not None else selection.read_policy(home)[0] if home is not None else selection.policy()
     typed_files, uses_pinned = [], selection_policy is not None
     role_files, workflow_reports, released_roles, retired_files = [], [], [], []
@@ -912,6 +915,7 @@ def retained_link_repairs(pending):
 
 
 def restore(pending, home, side, *, inject=False, project_artifacts=None):
+    import mask_store as store
     missing = check_current(pending, home, side=side)
     if side == 'after':
         for root, row in missing:
@@ -1195,6 +1199,7 @@ def adopt(config, state, root, identifier, target, expected_source, output, home
     wanted = expected_links.get(adapters.relative(target, scope, identifier))
     if wanted is None:
         c.fail('target.unmanaged_link', 'Adoption requires a selected pinned skill and target.', 4)
+    import mask_store as store
     expected = store.verify(home, wanted['resolution'])
     package = wanted['resolution']
     if not Path(expected_source).is_absolute() or Path(expected_source).resolve() != expected:
