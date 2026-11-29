@@ -108,7 +108,7 @@ class PinnedScopes(EngineFixture):
     def test_v2_install_and_remove_retain_unrelated_pins_and_overrides(self):
         declaration, lock = self.pinned_project()
         before = {row['id']: row for row in lock['packages']}
-        shutil.copytree(CONSUMER_CONTEXT, self.project / '.mask')  # implement-rfc declares consumer inputs; since MASK-0090 install cannot succeed without them.
+        shutil.copytree(CONSUMER_CONTEXT / 'skill-config', self.project / '.mask/skill-config')
         run = self.human('install', 'implement-rfc', '--agent', 'claude')
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertNotIn('selection.command_unsupported', run.stderr)
