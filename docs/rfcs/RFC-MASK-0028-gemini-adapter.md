@@ -1,7 +1,7 @@
 ---
 id: "RFC-MASK-0028"
 title: "Gemini adapter for Antigravity"
-status: "Implementing"
+status: "Auto-Verified"
 ---
 
 # Gemini adapter for Antigravity (App and CLI)
@@ -41,8 +41,8 @@ Antigravity reads project discovery manifests relative to the checkout. Antigrav
 ## Implementation acceptance
 
 - **RFC-MASK-0028-AC01** — `mask capabilities --json` advertises the `gemini` adapter contract (`.gemini/skills`, `.agents/agents/*.md` / `~/.gemini/config/agents/*.md`, `.agents/hooks.json` / `~/.gemini/config/hooks.json`, Antigravity `discovery_manifests.skills`, and `.gemini`/`mcp_config.json`/`gemini-extension.json` hazards), all persisted schema enums include `"gemini"`, and default `"all"` selections include `gemini` alongside `claude` and `codex`.
-- **RFC-MASK-0028-AC02** — Installing, upgrading, pinning, dev-linking (including aliased package directories), adopting, and uninstalling skills in disposable project and user scopes creates, updates, and removes `.gemini/skills/<id>` symlinks and exact owned `.agents/skills.json` / `~/.gemini/config/skills.json` manifests. Unmanaged or edited manifests refuse with `target.collision` / `target.drift`, link adoption preserves unmanaged manifests, uninstall releases already-missing manifests and leaves retained pre-Gemini skills untouched, and interrupted operations recover cleanly via `mask recover --complete` and `--rollback`.
+- **RFC-MASK-0028-AC02** — Installing, upgrading, pinning, dev-linking (including aliased package directories), adopting, and uninstalling skills in disposable project and user scopes creates, updates, and removes `.gemini/skills/<id>` symlinks and exact owned `.agents/skills.json` / `~/.gemini/config/skills.json` manifests. Pinned project manifests resolve to verified checkout-local packages. Unmanaged or edited manifests refuse with `target.collision` / `target.drift`, link adoption preserves unmanaged manifests, uninstall releases already-missing manifests and leaves retained pre-Gemini skills untouched, and interrupted operations recover cleanly via `mask recover --complete` and `--rollback`.
 - **RFC-MASK-0028-AC03** — Passive `gemini` native role validation enforces Antigravity frontmatter/tools on `.agents/agents/*.md` and `~/.gemini/config/agents/*.md`, rejects active/unknown/unsupported fields and tool names, deploys/removes roles cleanly, and `mask integration enable --agent gemini` manages `.agents/hooks.json` / `~/.gemini/config/hooks.json` `SessionStart` hooks with Antigravity `injectSteps` output.
 - **RFC-MASK-0028-AC04** — Full `ManageAgentSkills` test suite and documentation gate (`scripts/run_tests.py`, `scripts/verify_documentation.py`) pass with updated guides and zero regressions.
 
-The original adapter closeout is [MASK-0157](../issues/60-done/MASK-0157-gemini-adapter.md). The project discovery and host integration correction is [MASK-0158](../issues/30-in-progress/MASK-0158-antigravity-corrections.md).
+The original adapter closeout is [MASK-0157](../issues/60-done/MASK-0157-gemini-adapter.md). The project discovery and host integration correction is [MASK-0158](../issues/60-done/MASK-0158-antigravity-corrections.md).

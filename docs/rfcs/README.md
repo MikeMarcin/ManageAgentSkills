@@ -65,4 +65,4 @@ Reconcile live IDs before adopting packet IDs. Keep original packet IDs in prove
 | RFC-MASK-0026 | Auto-Verified | Centrally managed fleet taps |
 
 | RFC-MASK-0027 | Auto-Verified | Durable macOS directory identity for registered MASK scopes |
-| RFC-MASK-0028 | Implementing | Gemini adapter for Antigravity |
+| RFC-MASK-0028 | Auto-Verified | Gemini adapter for Antigravity |

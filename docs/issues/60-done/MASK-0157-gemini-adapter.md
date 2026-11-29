@@ -11,6 +11,8 @@ acceptance: [{"criterion":"RFC-MASK-0028-AC01","outcome":"pass","revision":"3187
 
 # MASK-0157: Implement Gemini adapter for Antigravity (App and CLI)
 
+The verification below records the original adapter. [MASK-0158](MASK-0158-antigravity-corrections.md) records the checkout-local discovery and host integration correction.
+
 [RFC-MASK-0028](../../rfcs/RFC-MASK-0028-gemini-adapter.md) owns RFC-MASK-0028-AC01 through RFC-MASK-0028-AC04.
 RFC_BASE_SHA: 2861d6b94ff99b0b34d45f79368833aa8131712c
 Planned card: MASK-0157.
