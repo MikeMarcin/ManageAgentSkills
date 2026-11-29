@@ -540,11 +540,6 @@
           "name": {
             "type": "string"
           },
-          "surface": {
-            "enum": [
-              "antigravity"
-            ]
-          },
           "before": {
             "type": [
               "string",

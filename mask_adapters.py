@@ -30,15 +30,12 @@ class Adapter:
     host_load: str = 'not_verified'
     host_gate_enforcement: str = 'not_verified'
     roles_path: str = ''
+    user_roles_path: str = ''
     role_suffix: str = ''
-    role_surfaces: tuple[tuple[str, str, str], ...] = ()
     skill_manifest_project: str = ''
     skill_manifest_user: str = ''
     agent_manifest_project: str = ''
     agent_manifest_user: str = ''
-
-    def surfaces(self):
-        return tuple(surface for surface, _, _ in self.role_surfaces)
 
     def path(self, scope):
         if scope not in ('project', 'user'):
@@ -50,16 +47,11 @@ class Adapter:
             raise ValueError('Unknown consumer scope')
         return self.project_config if scope == 'project' else self.user_config
 
-    def role_relative(self, scope, name, surface=None):
+    def role_relative(self, scope, name):
         if scope not in ('project', 'user') or not self.roles_path:
             raise ValueError('Unsupported native role destination')
-        if surface is None:
-            return f'{self.roles_path}/{name}{self.role_suffix}'
-        for sid, project_dir, user_dir in self.role_surfaces:
-            if sid == surface:
-                base = project_dir if scope == 'project' else user_dir
-                return f'{base}/{name}{self.role_suffix}'
-        raise ValueError('Unsupported native role surface')
+        base = self.roles_path if scope == 'project' else (self.user_roles_path or self.roles_path)
+        return f'{base}/{name}{self.role_suffix}'
 
     def manifest_path(self, scope, kind):
         if scope not in ('project', 'user') or kind not in ('skills', 'agents'):
@@ -77,9 +69,8 @@ class Adapter:
             if any(scoped.values()):
                 manifests[kind] = scoped
         role_info = dict(path=self.roles_path or None, suffix=self.role_suffix or None, kind='native_role')
-        if self.role_surfaces:
-            role_info['surfaces'] = {sid: dict(project=project_dir, user=user_dir, suffix=self.role_suffix)
-                                     for sid, project_dir, user_dir in self.role_surfaces}
+        if self.user_roles_path and self.user_roles_path != self.roles_path:
+            role_info['paths'] = dict(project=self.roles_path, user=self.user_roles_path)
         return dict(id=self.id, paths={scope: self.path(scope) for scope in ('project', 'user')},
                     native_roles=role_info,
                     discovery_manifests=manifests or None,
@@ -104,13 +95,13 @@ BUILTINS = (
             ('.mcp.json', 'mcp.json'), ('hooks', 'mcp', 'mcpservers', 'mcp-servers', 'plugin', 'plugins'),
             platform_evidence=(('macos', 'native_readiness_recorded'), ('windows', 'native_readiness_recorded'), ('linux', 'best_effort_unverified')),
             evidence='docs/development/readiness-acceptance.md', roles_path='.codex/agents', role_suffix='.toml'),
-    Adapter('gemini', '.gemini/skills', '.gemini/skills', '.gemini/settings.json', '.gemini/settings.json',
-            'restart_may_be_required', 'documented_stop_unverified', False, True, ('synced',), ('.gemini',),
-            ('.mcp.json', 'mcp.json', 'gemini-extension.json'),
+    Adapter('gemini', '.gemini/skills', '.gemini/skills', '.agents/hooks.json', '.gemini/config/hooks.json',
+            'restart_may_be_required', 'warning', False, False, ('synced',), ('.gemini',),
+            ('.mcp.json', 'mcp.json', 'mcp_config.json', 'gemini-extension.json'),
             ('hooks', 'mcp', 'mcpservers', 'mcp-servers', 'plugin', 'plugins'),
             platform_evidence=(('macos', 'best_effort_unverified'), ('windows', 'best_effort_unverified'), ('linux', 'best_effort_unverified')),
-            evidence='docs/development/readiness-acceptance.md', roles_path='.gemini/agents', role_suffix='.md',
-            role_surfaces=(('antigravity', '.agents/agents', '.gemini/config/agents'),),
+            evidence='docs/development/readiness-acceptance.md',
+            roles_path='.agents/agents', user_roles_path='.gemini/config/agents', role_suffix='.md',
             skill_manifest_project='.agents/skills.json', skill_manifest_user='.gemini/config/skills.json'),
 )
 BY_ID = MappingProxyType({adapter.id: adapter for adapter in BUILTINS})
@@ -133,14 +124,9 @@ def relative(agent, scope, identifier):
     return BY_ID[agent].path(scope) + '/' + identifier
 
 
-def role_relative(agent, scope, name, surface=None):
+def role_relative(agent, scope, name):
     """Typed native-role destination: the built-in adapter, never the package, chooses the path."""
-    return BY_ID[agent].role_relative(scope, name, surface=surface)
-
-
-def role_surfaces(agent):
-    """Optional named companion role surfaces supported by a built-in adapter."""
-    return BY_ID[agent].surfaces()
+    return BY_ID[agent].role_relative(scope, name)
 
 
 def manifest_paths(scope='project'):

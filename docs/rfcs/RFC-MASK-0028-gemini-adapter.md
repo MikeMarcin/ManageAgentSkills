@@ -4,19 +4,18 @@ title: "Gemini adapter for Gemini CLI and Antigravity"
 status: "Auto-Verified"
 ---
 
-# Gemini adapter for Gemini CLI and Antigravity
+# Gemini adapter for Antigravity (App and CLI)
 
-Add one audited built-in `gemini` adapter to MASK covering both Gemini CLI and Antigravity, enabled alongside `claude` and `codex` in default `"all"` selections.
+Add one audited built-in `gemini` adapter to MASK targeting Antigravity (App and CLI), enabled alongside `claude` and `codex` in default `"all"` selections.
 
 ## Scope and layout
 
 | Surface | Project path | User path | Host consumer |
 |---|---|---|---|
-| Skill links | `.gemini/skills/<id>` | `~/.gemini/skills/<id>` | Gemini CLI |
-| Skill discovery manifest | `.agents/skills.json` | `~/.gemini/config/skills.json` | Antigravity |
-| Native roles (Gemini CLI) | `.gemini/agents/<name>.md` | `~/.gemini/agents/<name>.md` | Gemini CLI |
-| Native roles (Antigravity surface) | `.agents/agents/<name>.md` | `~/.gemini/config/agents/<name>.md` | Antigravity |
-| Startup hook config | `.gemini/settings.json` | `~/.gemini/settings.json` | Gemini CLI |
+| Skill links | `.gemini/skills/<id>` | `~/.gemini/skills/<id>` | Antigravity CLI (`~/.gemini/skills/`) and MASK link ownership |
+| Skill discovery manifest | `.agents/skills.json` | `~/.gemini/config/skills.json` | Antigravity App and CLI |
+| Native roles | `.agents/agents/<name>.md` | `~/.gemini/config/agents/<name>.md` | Antigravity App and CLI |
+| Startup hook config | `.agents/hooks.json` | `~/.gemini/config/hooks.json` | Antigravity App and CLI |
 
 Using `.gemini/skills/<id>` as the managed symlink path keeps `gemini` distinct from `codex` (`.agents/skills/<id>`) and `claude` (`.claude/skills/<id>`), preserving MASK's unique-path link ownership map without copy fallbacks.
 
@@ -31,19 +30,16 @@ Antigravity skips directory-level symlinks under workspace `.agents/skills/` and
 
 ## Native role validation, host hooks, and package hazards
 
-- `mask_adapters.py` marks `.gemini` as a hazardous component and `gemini-extension.json` alongside `.mcp.json`/`mcp.json` as hazardous files for passive packages.
-- `mask_workflow.py` validates `gemini` native role files per host surface:
-  - Default Gemini CLI surface (`.gemini/agents/<name>.md`): strict Gemini CLI `localAgentSchema` passive fields (`kind`, `name`, `description`, `display_name`, `model`, `temperature`, `max_turns`, `timeout_mins`, `tools`) and Gemini CLI built-in tool names.
-  - Companion `antigravity` surface (`.agents/agents/<name>.md` / `~/.gemini/config/agents/<name>.md`, declared via optional `"surface": "antigravity"`): Antigravity custom agent passive fields (`name`, `description`, `model`, `mainAgent`, `subagent`, `permissionMode`, `commandExecutionPolicy`, `tools`, `skills`) and Antigravity tool names.
-  - Unknown, active (`hooks`, `mcp_servers`, `mcpServers`, `plugins`), or cross-host fields/tools are refused with `workflow.role_invalid`.
-- `mask_integration.py` generates Gemini CLI `SessionStart` hooks with wildcard trigger matching (`matcher: "*"`) and millisecond timeouts (`timeout: 45000`), leaving Claude/Codex hook configuration intact.
-- Persisted JSON schemas (`schemas/*.json`) include `"gemini"` in all adapter enums, optional `surface` on `native_roles`, and optional `discovery_manifests` on v3 state records and journals.
+- `mask_adapters.py` marks `.gemini` as a hazardous component and `mcp_config.json` / `gemini-extension.json` alongside `.mcp.json` / `mcp.json` as hazardous files for passive packages.
+- `mask_workflow.py` validates `gemini` native role files (`.agents/agents/<name>.md` project, `~/.gemini/config/agents/<name>.md` user) strictly against Antigravity custom agent passive fields (`name`, `description`, `model`, `mainAgent`, `subagent`, `permissionMode`, `commandExecutionPolicy`, `tools`, `skills`) and Antigravity native tool names, rejecting active (`hooks`, `mcpServers`, `plugins`) or unsupported fields/tools with `workflow.role_invalid`.
+- `mask_integration.py` manages Antigravity `hooks.json` (`.agents/hooks.json` project, `~/.gemini/config/hooks.json` user) using a named `"mask-readiness"` entry with a flat `SessionStart` command handler (`timeout: 45` seconds) and Antigravity `injectSteps` output, preserving unrelated user hooks and keeping Claude/Codex hooks intact.
+- Persisted JSON schemas (`schemas/*.json`) include `"gemini"` in all adapter enums and optional `discovery_manifests` on v3 state records and journals.
 
 ## Implementation acceptance
 
-- **RFC-MASK-0028-AC01** — `mask capabilities --json` advertises the `gemini` adapter contract (`.gemini/skills`, `.gemini/agents/*.md`, companion `antigravity` role surface at `.agents/agents/*.md` / `~/.gemini/config/agents/*.md`, `.gemini/settings.json`, Antigravity `discovery_manifests.skills`, and `.gemini`/`gemini-extension.json` hazards), all persisted schema enums include `"gemini"`, and default `"all"` selections include `gemini` alongside `claude` and `codex`.
+- **RFC-MASK-0028-AC01** — `mask capabilities --json` advertises the `gemini` adapter contract (`.gemini/skills`, `.agents/agents/*.md` / `~/.gemini/config/agents/*.md`, `.agents/hooks.json` / `~/.gemini/config/hooks.json`, Antigravity `discovery_manifests.skills`, and `.gemini`/`mcp_config.json`/`gemini-extension.json` hazards), all persisted schema enums include `"gemini"`, and default `"all"` selections include `gemini` alongside `claude` and `codex`.
 - **RFC-MASK-0028-AC02** — Installing, upgrading, pinning, dev-linking (including aliased package directories), adopting, and uninstalling skills in disposable project and user scopes creates, updates, and removes `.gemini/skills/<id>` symlinks and exact owned `.agents/skills.json` / `~/.gemini/config/skills.json` manifests. Unmanaged or edited manifests refuse with `target.collision` / `target.drift`, link adoption preserves unmanaged manifests, uninstall releases already-missing manifests and leaves retained pre-Gemini skills untouched, and interrupted operations recover cleanly via `mask recover --complete` and `--rollback`.
-- **RFC-MASK-0028-AC03** — Passive `gemini` native role validation enforces strict Gemini CLI frontmatter/tools on `.gemini/agents/*.md` and Antigravity frontmatter/tools on `.agents/agents/*.md` / `~/.gemini/config/agents/*.md`, rejects active/unknown/cross-host fields, deploys/removes both surfaces cleanly, and `mask integration enable --agent gemini` manages `.gemini/settings.json` `SessionStart` hooks with Gemini CLI trigger matching and millisecond timeouts.
+- **RFC-MASK-0028-AC03** — Passive `gemini` native role validation enforces Antigravity frontmatter/tools on `.agents/agents/*.md` and `~/.gemini/config/agents/*.md`, rejects active/unknown/unsupported fields and tool names, deploys/removes roles cleanly, and `mask integration enable --agent gemini` manages `.agents/hooks.json` / `~/.gemini/config/hooks.json` `SessionStart` hooks with Antigravity `injectSteps` output.
 - **RFC-MASK-0028-AC04** — Full `ManageAgentSkills` test suite and documentation gate (`scripts/run_tests.py`, `scripts/verify_documentation.py`) pass with updated guides and zero regressions.
 
 Closeout: [MASK-0157](../issues/60-done/MASK-0157-gemini-adapter.md).

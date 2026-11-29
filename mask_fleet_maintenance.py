@@ -610,8 +610,7 @@ def execute_upgrade_setup(home, root, config, task, rows):
     import mask_fs as fs
     import mask_setup as setup
 
-    import mask_workflow as workflow
-    observed = {(skill['skill'], role['agent'], role.get('surface'), role['name']): role.get('observed_sha256')
+    observed = {(skill['skill'], role['agent'], role['name']): role.get('observed_sha256')
                 for report in task['workflow_readiness'] for skill in report['skills'] for role in skill['roles']}
     for row in rows:
         row.update(state='granted', granted_by='approve-plan')
@@ -623,10 +622,9 @@ def execute_upgrade_setup(home, root, config, task, rows):
         for report in planned.get('workflow_readiness', []):
             for skill in report['skills']:
                 for role in skill['roles']:
-                    role_entry = workflow.role_entry_dict(role['agent'], role['name'], role.get('surface'))
                     group = [row for row in rows if row['state'] == 'granted' and row['skill'] == skill['skill'] and
-                             role_entry in row['native_roles']]
-                    if group and role.get('observed_sha256') != observed[(skill['skill'], role['agent'], role.get('surface'), role['name'])]:
+                             dict(agent=role['agent'], name=role['name']) in row['native_roles']]
+                    if group and role.get('observed_sha256') != observed[(skill['skill'], role['agent'], role['name'])]:
                         setup.stale(group, staged is not None, 'a reviewed role destination changed')
         return planned
 

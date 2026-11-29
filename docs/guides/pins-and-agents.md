@@ -80,8 +80,8 @@ Disjoint agents/scopes are allowed. Public profile storage remains separate work
 
 `mask capabilities --json` exposes the built-in Claude/Codex/Gemini adapter contract:
 project/personal discovery paths, Antigravity skill discovery manifests (`.agents/skills.json`
-and `~/.gemini/config/skills.json` under `gemini`), native role paths (including the companion
-`antigravity` surface at `.agents/agents/` and `~/.gemini/config/agents/`), startup configuration paths,
+and `~/.gemini/config/skills.json` under `gemini`), native role paths (`.agents/agents/` and
+`~/.gemini/config/agents/` for Antigravity), startup configuration paths,
 reserved names, package hazards and recorded readiness evidence. macOS/Windows readiness evidence
 is distinct from first-prompt host loading, which remains unverified. Linux
 behavior remains best-effort; no executable detection changes the agent set. The

@@ -29,19 +29,8 @@ HEX_RE = re.compile(r'[a-f0-9]{64}')
 CODEX_FIELDS = {'name', 'description', 'model', 'model_reasoning_effort', 'sandbox_mode', 'developer_instructions'}
 CODEX_TABLES = {'agents': {'enabled'}}
 CLAUDE_FIELDS = {'name', 'description', 'model', 'effort', 'maxTurns', 'permissionMode', 'tools', 'disallowedTools', 'color', 'background'}
-# Gemini CLI strict frontmatter (agentLoader.ts localAgentSchema.strict(), passive subset without mcp_servers).
-GEMINI_FIELDS = {'kind', 'name', 'description', 'display_name', 'model', 'temperature', 'max_turns', 'timeout_mins', 'tools'}
 # Antigravity custom agent frontmatter (passive subset without mcpServers/plugins).
-ANTIGRAVITY_FIELDS = {'name', 'description', 'model', 'mainAgent', 'subagent', 'permissionMode', 'commandExecutionPolicy', 'tools', 'skills'}
-GEMINI_CLI_TOOLS = frozenset({
-    'glob', 'write_todos', 'write_file', 'google_web_search', 'web_fetch', 'replace',
-    'run_shell_command', 'grep_search', 'read_many_files', 'read_file', 'list_directory',
-    'activate_skill', 'ask_user', 'tracker_create_task', 'tracker_update_task',
-    'tracker_get_task', 'tracker_list_tasks', 'tracker_add_dependency', 'tracker_visualize',
-    'get_internal_docs', 'enter_plan_mode', 'exit_plan_mode', 'update_topic',
-    'complete_task', 'invoke_agent', 'read_mcp_resource', 'list_mcp_resources',
-    'search_file_content',
-})
+GEMINI_FIELDS = {'name', 'description', 'model', 'mainAgent', 'subagent', 'permissionMode', 'commandExecutionPolicy', 'tools', 'skills'}
 ANTIGRAVITY_TOOLS = frozenset({
     'read_file', 'edit_file', 'write_file', 'run_command', 'manage_task',
     'invoke_subagent', 'send_message', 'manage_subagents', 'define_subagent',
@@ -50,25 +39,6 @@ ANTIGRAVITY_TOOLS = frozenset({
     'write_to_file', 'find_by_name', 'list_dir',
 })
 ROUTE_FIELDS = {'codex': ('model', 'model_reasoning_effort'), 'claude': ('model', 'effort'), 'gemini': ('model',)}
-
-
-def role_label(agent, name, surface=None):
-    return f'{agent}/{name}' if surface is None else f'{agent}:{surface}/{name}'
-
-
-def role_entry_dict(agent, name, surface=None, **extra):
-    entry = dict(agent=agent, name=name, **extra)
-    if surface is not None:
-        entry['surface'] = surface
-    return entry
-
-
-def validate_surface(agent, surface, family='workflow'):
-    if surface is not None and (not isinstance(surface, str) or surface not in adapters.role_surfaces(agent)):
-        c.fail(family + '.invalid' if family != 'recovery' else 'recovery.conflict',
-               'Unsupported native role surface for this agent.', 8 if family == 'recovery' else 4,
-               agent=agent, surface=surface)
-    return surface
 
 
 def sha256(data):
@@ -203,12 +173,11 @@ def parse_contract(value, view, skill, digest):
     if not isinstance(value['native_roles'], list) or not 1 <= len(value['native_roles']) <= LIMITS['native_roles']:
         c.fail('workflow.invalid', 'Descriptor native roles must be a nonempty bounded list.', 4)
     for role in value['native_roles']:
-        c.fields(role, ('agent', 'name'), ('asset', 'setup', 'surface'), family='workflow')
+        c.fields(role, ('agent', 'name'), ('asset', 'setup'), family='workflow')
         if role['agent'] not in adapters.BY_ID:
             c.fail('workflow.invalid', 'Native roles require a supported agent.', 4, agent=role['agent'])
-        surface = validate_surface(role['agent'], role.get('surface'))
         identifier(role['name'], 'role')
-        key = (role['agent'], surface, role['name'])
+        key = (role['agent'], role['name'])
         if key in roles or ('asset' in role) == ('setup' in role):
             c.fail('workflow.invalid', 'Each native role needs exactly one producer and a unique agent/name.', 4, agent=role['agent'], name=role['name'])
         if 'asset' in role:
@@ -236,7 +205,7 @@ def parse_contract(value, view, skill, digest):
     profiles = value.get('profiles', {})
     if not isinstance(profiles, dict) or len(profiles) > 32:
         c.fail('workflow.invalid', 'Profiles must be a bounded map of named role subsets.', 4)
-    known = {role_label(agent, name, surface) for agent, surface, name in roles}
+    known = {agent + '/' + name for agent, name in roles}
     for name, profile in profiles.items():
         identifier(name, 'profile')
         c.fields(profile, ('native_roles',), family='workflow')
@@ -256,16 +225,14 @@ def asset(desc, role):
         c.fail('workflow.invalid', 'Role asset is missing or is not a regular file.', 4, skill=desc['skill'], path=role['asset']['path'])
     if len(data) > ASSET_BYTES or sha256(data) != role['asset']['sha256']:
         c.fail('workflow.invalid', 'Role asset bytes do not match the declared fingerprint.', 4, skill=desc['skill'], path=role['asset']['path'])
-    native(role['agent'], role['name'], data, desc['skill'], surface=role.get('surface'))
+    native(role['agent'], role['name'], data, desc['skill'])
     return data
 
 
-def native(agent, name, data, skill=None, surface=None):
+def native(agent, name, data, skill=None):
     """Passive parse of supported native fields; returns the configured route facts."""
     def refuse(message, **details):
-        c.fail('workflow.role_invalid', message, 4, agent=agent, name=name, **({'surface': surface} if surface else {}), **({'skill': skill} if skill else {}), **details)
-    if agent in adapters.BY_ID and surface is not None and surface not in adapters.role_surfaces(agent):
-        refuse('Unsupported native role surface for this agent.')
+        c.fail('workflow.role_invalid', message, 4, agent=agent, name=name, **({'skill': skill} if skill else {}), **details)
     try:
         text = data.decode('utf-8')
     except UnicodeError:
@@ -304,9 +271,6 @@ def native(agent, name, data, skill=None, surface=None):
                 value = value[1:-1]  # a plainly quoted scalar reports its content, not its quotes
             values[key] = value
     elif agent == 'gemini':
-        allowed_fields = ANTIGRAVITY_FIELDS if surface == 'antigravity' else GEMINI_FIELDS
-        allowed_tools = ANTIGRAVITY_TOOLS if surface == 'antigravity' else GEMINI_CLI_TOOLS
-        list_fields = {'tools', 'skills'} if surface == 'antigravity' else {'tools'}
         lines = text.splitlines()
         if not lines or lines[0] != '---' or '---' not in lines[1:]:
             refuse('Native role content needs Markdown frontmatter.')
@@ -331,11 +295,11 @@ def native(agent, name, data, skill=None, surface=None):
             if match is None:
                 refuse('Native role frontmatter requires single-line key: value fields.')
             key, value = match.groups()
-            if key not in allowed_fields or key in values:
+            if key not in GEMINI_FIELDS or key in values:
                 refuse('Unsupported or duplicate native role field.', field=key)
             value = value.strip()
             if not value:
-                if key in list_fields:
+                if key in ('tools', 'skills'):
                     values[key] = []
                     list_key = key
                     continue
@@ -349,19 +313,12 @@ def native(agent, name, data, skill=None, surface=None):
             refuse('Native role list field must contain at least one item.', field=list_key)
         if 'tools' in values:
             tools_list = values['tools'] if isinstance(values['tools'], list) else [values['tools']]
-            bad_tools = [tool for tool in tools_list if tool not in allowed_tools]
+            bad_tools = [tool for tool in tools_list if tool not in ANTIGRAVITY_TOOLS]
             if bad_tools:
-                refuse('Unsupported native role tool name for this host.', field='tools', tool=bad_tools[0])
-        if surface is None:
-            if 'kind' in values and values['kind'] != 'local':
-                refuse('Gemini CLI native role kind must be local.', field='kind')
-            for int_field in ('max_turns', 'timeout_mins'):
-                if int_field in values and (not values[int_field].isdigit() or int(values[int_field]) <= 0):
-                    refuse('Gemini CLI integer field must be a positive integer.', field=int_field)
-        else:
-            for bool_field in ('mainAgent', 'subagent'):
-                if bool_field in values and values[bool_field] not in ('true', 'false'):
-                    refuse('Antigravity boolean field must be true or false.', field=bool_field)
+                refuse('Unsupported Antigravity tool name.', field='tools', tool=bad_tools[0])
+        for bool_field in ('mainAgent', 'subagent'):
+            if bool_field in values and values[bool_field] not in ('true', 'false'):
+                refuse('Antigravity boolean field must be true or false.', field=bool_field)
     else:
         refuse('No built-in native role adapter for this agent.')
     if 'name' in values and values['name'] != name:
@@ -406,11 +363,10 @@ def parse_lock(value):
         c.fail('workflow.invalid', 'Invalid lock input paths.', 4)
     rows = {}
     for row in value['roles']:
-        c.fields(row, ('agent', 'name', 'sha256'), ('surface',), family='workflow')
+        c.fields(row, ('agent', 'name', 'sha256'), family='workflow')
         if row['agent'] not in adapters.BY_ID or not isinstance(row['sha256'], str) or not HEX_RE.fullmatch(row['sha256']):
             c.fail('workflow.invalid', 'Invalid lock role row.', 4)
-        surface = validate_surface(row['agent'], row.get('surface'))
-        rows[(row['agent'], surface, identifier(row['name'], 'role'))] = row['sha256']
+        rows[(row['agent'], identifier(row['name'], 'role'))] = row['sha256']
     return dict(contract=value['contract_sha256'], inputs=value['inputs'], roles=rows, role_inputs=value.get('role_inputs_sha256'))
 
 
@@ -490,24 +446,22 @@ def requirements(root, scope, record, bindings, targets, *, coordinates=None, st
             report['selected_profile'] = selected_profile
         if any(row['state'] in ('missing', 'invalid') for row in inputs):
             report['complete'] = False
-        for (agent, surface, name), role in sorted(desc['roles'].items(), key=lambda item: (item[0][0], item[0][1] or '', item[0][2])):
-            if selected_roles is not None and role_label(agent, name, surface) not in selected_roles:
+        for (agent, name), role in sorted(desc['roles'].items()):
+            if selected_roles is not None and agent + '/' + name not in selected_roles:
                 continue
-            row = role_entry_dict(agent, name, surface, skill=skill, producer='asset' if 'asset' in role else 'setup', path=None, state='not_applicable', ownership=None, route={}, host_load='not_verified')
+            row = dict(skill=skill, agent=agent, name=name, producer='asset' if 'asset' in role else 'setup', path=None, state='not_applicable', ownership=None, route={}, host_load='not_verified')
             if agent in bindings[skill]:
-                row['path'] = adapters.role_relative(agent, scope, name, surface=surface)
+                row['path'] = adapters.role_relative(agent, scope, name)
                 if 'asset' in role:
                     data = asset(desc, role)
-                    row['route'] = native(agent, name, data, skill, surface=surface)
+                    row['route'] = native(agent, name, data, skill)
                     row['expected_sha256'] = sha256(data)
                     contributions.setdefault(row['path'], []).append((skill, data, row))
                 else:
-                    data = staged.get((skill, agent, surface, name))
-                    if data is None and surface is None:
-                        data = staged.get((skill, agent, name))
-                    row.update(setup=role['setup'], expected_sha256=lock['roles'].get((agent, surface, name)) if coherent else None)
+                    data = staged.get((skill, agent, name))
+                    row.update(setup=role['setup'], expected_sha256=lock['roles'].get((agent, name)) if coherent else None)
                     if data is not None:
-                        row['route'] = native(agent, name, data, skill, surface=surface)
+                        row['route'] = native(agent, name, data, skill)
                         row['expected_sha256'] = sha256(data)
                     contributions.setdefault(row['path'], []).append((skill, data, row))
             report['roles'].append(row)
@@ -540,7 +494,7 @@ def requirements(root, scope, record, bindings, targets, *, coordinates=None, st
                 if content is None:
                     # A lock-vouched generated role: its bytes were validated when published, so the same passive parse
                     # reports the configured route instead of an empty one.
-                    row['route'] = native(row['agent'], row['name'], data, skill, surface=row.get('surface'))
+                    row['route'] = native(row['agent'], row['name'], data, skill)
             elif content is None and actual is None:
                 row.update(state='setup_required', detail='the checked-in lock names this generated role but no file exists; approved setup can produce it')
             elif content is None:
@@ -555,9 +509,9 @@ def requirements(root, scope, record, bindings, targets, *, coordinates=None, st
                 row.update(state='modified', ownership='package-managed' if holder else None, detail='content differs from the package asset and is not an unchanged managed output; it is preserved')
         first = rows[0][2]
         if first['state'] in ('missing', 'stale'):
-            next_owned[relative] = role_entry_dict(first['agent'], first['name'], first.get('surface'), skill=first['skill'], sha256=first['expected_sha256'])
-            writes.append(role_entry_dict(first['agent'], first['name'], first.get('surface'), root=str(root), relative=relative, skill=first['skill'],
-                                          before=data.decode('utf-8') if data is not None else None, after=rows[0][1].decode('utf-8')))
+            next_owned[relative] = dict(skill=first['skill'], agent=first['agent'], name=first['name'], sha256=first['expected_sha256'])
+            writes.append(dict(root=str(root), relative=relative, skill=first['skill'], agent=first['agent'], name=first['name'],
+                               before=data.decode('utf-8') if data is not None else None, after=rows[0][1].decode('utf-8')))
             if repair and data is not None:
                 writes[-1]['repair'] = True
         elif holder is not None and holder['sha256'] == actual:
@@ -565,8 +519,8 @@ def requirements(root, scope, record, bindings, targets, *, coordinates=None, st
         elif holder is not None and first['state'] == 'modified':
             next_owned[relative] = holder  # An edited managed output is preserved and stays visibly managed-but-modified.
         elif holder is not None:
-            released.append(role_entry_dict(holder['agent'], holder['name'], holder.get('surface'), path=str(leaf), skill=holder['skill'],
-                                            reason='deleted outside MASK' if actual is None else 'replaced outside MASK'))
+            released.append(dict(path=str(leaf), skill=holder['skill'], agent=holder['agent'], name=holder['name'],
+                                 reason='deleted outside MASK' if actual is None else 'replaced outside MASK'))
     for relative, holder in sorted(owned.items()):
         if relative in contributions:
             continue
@@ -578,10 +532,10 @@ def requirements(root, scope, record, bindings, targets, *, coordinates=None, st
         c.parents_safe(root, leaf)
         data = leaf.read_bytes() if c.kind(leaf) == 'file' else None
         if data is not None and sha256(data) == holder['sha256']:
-            writes.append(role_entry_dict(holder['agent'], holder['name'], holder.get('surface'), root=str(root), relative=relative, skill=holder['skill'], before=data.decode('utf-8'), after=None))
+            writes.append(dict(root=str(root), relative=relative, skill=holder['skill'], agent=holder['agent'], name=holder['name'], before=data.decode('utf-8'), after=None))
         else:
-            released.append(role_entry_dict(holder['agent'], holder['name'], holder.get('surface'), path=str(leaf), skill=holder['skill'],
-                                            reason='deleted before retirement' if data is None else 'changed before retirement'))
+            released.append(dict(path=str(leaf), skill=holder['skill'], agent=holder['agent'], name=holder['name'],
+                                 reason='deleted before retirement' if data is None else 'changed before retirement'))
     for report in reports:
         if any(row['state'] not in ('ok', 'not_applicable', 'missing', 'stale') for row in report['roles']):
             report['complete'] = False
@@ -592,14 +546,9 @@ def validate_record_roles(value, scope):
     if not isinstance(value, dict):
         c.fail('state.invalid', 'Invalid native role ownership map.')
     for relative, entry in value.items():
-        c.fields(entry, ('skill', 'agent', 'name', 'sha256'), ('surface',), family='state')
+        c.fields(entry, ('skill', 'agent', 'name', 'sha256'), family='state')
         c.skill_id(entry['skill'])
-        if entry['agent'] not in adapters.BY_ID or not isinstance(entry['name'], str) or not c.ID_RE.fullmatch(entry['name']) or not isinstance(entry['sha256'], str) or not HEX_RE.fullmatch(entry['sha256']):
-            c.fail('state.invalid', 'Unsafe native role ownership record.')
-        surface = entry.get('surface')
-        if surface is not None and (not isinstance(surface, str) or surface not in adapters.role_surfaces(entry['agent'])):
-            c.fail('state.invalid', 'Unsafe native role ownership surface.')
-        if relative != adapters.role_relative(entry['agent'], scope, entry['name'], surface=surface):
+        if entry['agent'] not in adapters.BY_ID or not isinstance(entry['name'], str) or not c.ID_RE.fullmatch(entry['name']) or relative != adapters.role_relative(entry['agent'], scope, entry['name']) or not isinstance(entry['sha256'], str) or not HEX_RE.fullmatch(entry['sha256']):
             c.fail('state.invalid', 'Unsafe native role ownership record.')
 
 
@@ -607,15 +556,14 @@ def validate_pending_roles(pending, before, after):
     """Typed native-role journal entries must agree with both ownership sides."""
     seen = set()
     for entry in pending['native_roles']:
-        c.fields(entry, ('root', 'relative', 'skill', 'agent', 'name', 'before', 'after'), ('repair', 'surface'), family='recovery')
+        c.fields(entry, ('root', 'relative', 'skill', 'agent', 'name', 'before', 'after'), ('repair',), family='recovery')
         if 'repair' in entry and (entry['repair'] is not True or pending['operation'] not in ('ensure', 'upgrade', 'install', 'remove') or entry['before'] is None or entry['after'] is None):
             c.fail('recovery.conflict', 'Unsafe repair transition.', 8)
         if entry['root'] not in pending['selected'] or entry['agent'] not in adapters.BY_ID or not isinstance(entry['name'], str) or not c.ID_RE.fullmatch(entry['name']):
             c.fail('recovery.conflict', 'Unsafe pending native role entry.', 8)
-        surface = validate_surface(entry['agent'], entry.get('surface'), family='recovery')
         c.skill_id(entry['skill'])
         selected_state = before if entry['root'] in c.consumer_records(before) else after
-        if entry['relative'] != adapters.role_relative(entry['agent'], c.consumer_scope(selected_state, entry['root']), entry['name'], surface=surface):
+        if entry['relative'] != adapters.role_relative(entry['agent'], c.consumer_scope(selected_state, entry['root']), entry['name']):
             c.fail('recovery.conflict', 'Unsafe pending native role path.', 8)
         if (entry['root'], entry['relative']) in seen:
             c.fail('recovery.conflict', 'Duplicate pending native role transition.', 8)
@@ -634,7 +582,7 @@ def validate_pending_roles(pending, before, after):
             if holder is None or holder['sha256'] != sha256(text.encode('utf-8')):
                 c.fail('recovery.conflict', 'Pending native role bytes disagree with ownership state.', 8)
         if entry['after'] is not None:
-            native(entry['agent'], entry['name'], entry['after'].encode('utf-8'), surface=surface)
+            native(entry['agent'], entry['name'], entry['after'].encode('utf-8'))
 
 
 def current_text(entry):
@@ -694,10 +642,9 @@ def role_directories(intent):
 def allowed_directories(root, scope):
     result = set()
     for agent in adapters.BY_ID:
-        for surface in (None, *adapters.role_surfaces(agent)):
-            relative = adapters.role_relative(agent, scope, 'x', surface=surface)
-            for parent in _ancestors(root, relative):
-                result.add(str(parent))
+        relative = adapters.role_relative(agent, scope, 'x')
+        for parent in _ancestors(root, relative):
+            result.add(str(parent))
     result.discard(str(root))
     return result
 
@@ -713,5 +660,5 @@ def summarize(reports, *, deployable=True):
                 rows.append(f"{report['skill']} input {row['id']} ({row['path']}): {row['state']}")
         for row in report['roles']:
             if row['state'] not in ('ok', 'not_applicable') and (deployable or row['state'] not in ('missing', 'stale')):
-                rows.append(f"{report['skill']} {role_label(row['agent'], row['name'], row.get('surface'))}: {row['state']}")
+                rows.append(f"{report['skill']} {row['agent']}/{row['name']}: {row['state']}")
     return rows

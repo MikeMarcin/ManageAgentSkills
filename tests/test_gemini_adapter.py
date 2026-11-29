@@ -39,36 +39,23 @@ class GeminiAdapterTests(Fixture):
         gemini = by_id['gemini']
         self.assertEqual(gemini['paths'], dict(project='.gemini/skills', user='.gemini/skills'))
         self.assertEqual(gemini['native_roles'], dict(
-            path='.gemini/agents', suffix='.md', kind='native_role',
-            surfaces=dict(antigravity=dict(project='.agents/agents', user='.gemini/config/agents', suffix='.md')),
+            path='.agents/agents',
+            paths=dict(project='.agents/agents', user='.gemini/config/agents'),
+            suffix='.md',
+            kind='native_role',
         ))
-        self.assertEqual(gemini['startup_config'], dict(project='.gemini/settings.json', user='.gemini/settings.json'))
+        self.assertEqual(gemini['startup_config'], dict(project='.agents/hooks.json', user='.gemini/config/hooks.json'))
         self.assertEqual(gemini['discovery_manifests'], dict(
             skills=dict(project='.agents/skills.json', user='.gemini/config/skills.json'),
         ))
         self.assertIn('.gemini', gemini['package_hazards']['components'])
+        self.assertIn('mcp_config.json', gemini['package_hazards']['files'])
         self.assertIn('gemini-extension.json', gemini['package_hazards']['files'])
 
-        for bad_path in (['assets', '.gemini', 'settings.json'], ['assets', 'gemini-extension.json']):
+        for bad_path in (['assets', '.gemini', 'settings.json'], ['assets', 'mcp_config.json'], ['assets', 'gemini-extension.json']):
             with self.assertRaises(c.MaskError) as caught:
                 packages.passive_path(bad_path)
             self.assertEqual(caught.exception.code, 'skill.activation_unsupported')
-
-        valid_gemini_cli_role = (
-            '---\n'
-            'name: rfc-implementer\n'
-            'description: "Gemini CLI implementer"\n'
-            'model: "pro"\n'
-            'max_turns: 40\n'
-            'tools:\n'
-            '  - read_file\n'
-            '  - grep_search\n'
-            '  - run_shell_command\n'
-            '  - replace\n'
-            '  - write_file\n'
-            '---\n\n# rfc-implementer\n'
-        ).encode('utf-8')
-        self.assertEqual(workflow.native('gemini', 'rfc-implementer', valid_gemini_cli_role, 'implement-rfc'), {'model': 'pro'})
 
         valid_antigravity_role = (
             '---\n'
@@ -82,32 +69,22 @@ class GeminiAdapterTests(Fixture):
             '  - edit_file\n'
             '  - write_file\n'
             '  - run_command\n'
+            '  - manage_task\n'
             '---\n\n# rfc-implementer\n'
         ).encode('utf-8')
-        self.assertEqual(
-            workflow.native('gemini', 'rfc-implementer', valid_antigravity_role, 'implement-rfc', surface='antigravity'),
-            {'model': 'pro'},
-        )
+        self.assertEqual(workflow.native('gemini', 'rfc-implementer', valid_antigravity_role, 'implement-rfc'), {'model': 'pro'})
 
-        # Gemini CLI strict schema rejects Antigravity fields and Antigravity tool names.
+        # Rejects wrong name, active fields, empty lists, Gemini CLI-only fields, and Gemini CLI tool names.
         for bad_role in (
             b'---\nname: wrong\ndescription: "x"\nmodel: "pro"\n---\n',
             b'---\nname: rfc-implementer\nhooks: bad\n---\n',
             b'---\nname: rfc-implementer\ntools:\n---\n',
-            valid_antigravity_role,
-            b'---\nname: rfc-implementer\ndescription: "x"\nmodel: "pro"\ntools:\n  - run_command\n---\n',
+            b'---\nname: rfc-implementer\ndescription: "x"\nmodel: "pro"\nmax_turns: 40\n---\n',
+            b'---\nname: rfc-implementer\ndescription: "x"\nmodel: "pro"\ntools:\n  - run_shell_command\n---\n',
+            b'---\nname: rfc-implementer\ndescription: "x"\nmodel: "pro"\ntools:\n  - replace\n---\n',
         ):
             with self.assertRaises(c.MaskError) as caught:
                 workflow.native('gemini', 'rfc-implementer', bad_role, 'implement-rfc')
-            self.assertEqual(caught.exception.code, 'workflow.role_invalid')
-
-        # Antigravity surface rejects Gemini CLI-only fields and Gemini CLI tool names.
-        for bad_agy_role in (
-            valid_gemini_cli_role,
-            b'---\nname: rfc-implementer\ndescription: "x"\nmodel: "pro"\ntools:\n  - run_shell_command\n---\n',
-        ):
-            with self.assertRaises(c.MaskError) as caught:
-                workflow.native('gemini', 'rfc-implementer', bad_agy_role, 'implement-rfc', surface='antigravity')
             self.assertEqual(caught.exception.code, 'workflow.role_invalid')
 
     def test_project_and_user_links_and_antigravity_manifests_lifecycle(self):
@@ -200,19 +177,7 @@ class GeminiAdapterTests(Fixture):
                     self.assertFalse((root / '.gemini/skills/alpha').exists())
                     self.assertFalse(target.exists())
 
-    def test_gemini_static_role_writes_distinct_host_surfaces_and_host_hook(self):
-        cli_role_bytes = (
-            '---\n'
-            'name: rfc-scout\n'
-            'description: "Gemini CLI scout"\n'
-            'model: "flash"\n'
-            'max_turns: 20\n'
-            'tools:\n'
-            '  - read_file\n'
-            '  - grep_search\n'
-            '  - run_shell_command\n'
-            '---\n\n# rfc-scout\n'
-        ).encode('utf-8')
+    def test_gemini_static_role_writes_antigravity_paths(self):
         agy_role_bytes = (
             '---\n'
             'name: rfc-scout\n'
@@ -226,57 +191,37 @@ class GeminiAdapterTests(Fixture):
             '  - manage_task\n'
             '---\n\n# rfc-scout\n'
         ).encode('utf-8')
-        cli_sha = hashlib.sha256(cli_role_bytes).hexdigest()
         agy_sha = hashlib.sha256(agy_role_bytes).hexdigest()
         skill_dir = self.add_skill('gamma', 'Gamma workflow.')
         (skill_dir / 'assets').mkdir(parents=True)
-        (skill_dir / 'assets/rfc-scout-cli.md').write_bytes(cli_role_bytes)
-        (skill_dir / 'assets/rfc-scout-agy.md').write_bytes(agy_role_bytes)
+        (skill_dir / 'assets/rfc-scout.md').write_bytes(agy_role_bytes)
         (skill_dir / 'mask-workflow.json').write_text(json.dumps(dict(
             schema_version=1,
             inputs=[],
-            native_roles=[
-                dict(agent='gemini', name='rfc-scout', asset=dict(path='assets/rfc-scout-cli.md', sha256=cli_sha)),
-                dict(agent='gemini', surface='antigravity', name='rfc-scout', asset=dict(path='assets/rfc-scout-agy.md', sha256=agy_sha)),
-            ],
+            native_roles=[dict(agent='gemini', name='rfc-scout', asset=dict(path='assets/rfc-scout.md', sha256=agy_sha))],
         ), indent=2) + '\n')
-        self.publish('Add gamma with distinct Gemini CLI and Antigravity static roles')
+        self.publish('Add gamma with Antigravity static role')
         self.pub('tap', 'fetch', TAP)
 
         preview = self.pub('install', 'gamma', '--project', self.project, '--dry-run', '--no-update')
         self.pub('install', 'gamma', '--project', self.project, '--no-update', '--approve-plan', preview['data']['plan_hash'])
-        self.assertEqual((self.project / '.gemini/agents/rfc-scout.md').read_bytes(), cli_role_bytes)
         self.assertEqual((self.project / '.agents/agents/rfc-scout.md').read_bytes(), agy_role_bytes)
+        self.assertFalse((self.project / '.gemini/agents').exists())
         self.assertFalse((self.project / '.agents/agents.json').exists())
 
-        # Uninstalling removes both role surfaces cleanly.
         rem = self.pub('uninstall', 'gamma', '--project', self.project, '--dry-run')
         self.pub('uninstall', 'gamma', '--project', self.project, '--approve-plan', rem['data']['plan_hash'])
-        self.assertFalse((self.project / '.gemini/agents/rfc-scout.md').exists())
         self.assertFalse((self.project / '.agents/agents/rfc-scout.md').exists())
 
         # User scope deploys Antigravity roles into ~/.gemini/config/agents/<name>.md.
         uprev = self.pub('install', 'gamma', '--user', '--dry-run', '--no-update')
         self.pub('install', 'gamma', '--user', '--no-update', '--approve-plan', uprev['data']['plan_hash'])
-        self.assertEqual((self.personal / '.gemini/agents/rfc-scout.md').read_bytes(), cli_role_bytes)
         self.assertEqual((self.personal / '.gemini/config/agents/rfc-scout.md').read_bytes(), agy_role_bytes)
+        self.assertFalse((self.personal / '.gemini/agents').exists())
         self.assertFalse((self.personal / '.gemini/config/agents.json').exists())
         urem = self.pub('uninstall', 'gamma', '--user', '--dry-run')
         self.pub('uninstall', 'gamma', '--user', '--approve-plan', urem['data']['plan_hash'])
-        self.assertFalse((self.personal / '.gemini/agents/rfc-scout.md').exists())
         self.assertFalse((self.personal / '.gemini/config/agents/rfc-scout.md').exists())
-
-        # Host hook integration works for gemini (.gemini/settings.json).
-        settings = self.project / '.gemini/settings.json'
-        settings.parent.mkdir(parents=True, exist_ok=True)
-        original = dict(theme='dark', hooks=dict(SessionStart=[dict(hooks=[dict(type='command', command='echo keep')])]))
-        settings.write_text(json.dumps(original), encoding='utf-8')
-        self.call('integration', 'enable', '--agent', 'gemini', '--project', self.project)
-        updated = json.loads(settings.read_text(encoding='utf-8'))
-        self.assertEqual(updated['theme'], 'dark')
-        self.assertEqual(len(updated['hooks']['SessionStart']), 2)
-        self.call('integration', 'disable', '--agent', 'gemini', '--project', self.project)
-        self.assertEqual(json.loads(settings.read_text(encoding='utf-8')), original)
 
     def test_adopt_preserves_unmanaged_manifest_appearing_after_preview(self):
         preview = self.pub('install', 'alpha', '--project', self.project, '--dry-run', '--no-update')
@@ -316,11 +261,13 @@ class GeminiAdapterTests(Fixture):
         self.assertTrue(manifest_path.is_file())
         self.assertEqual(manifest_path.read_text(encoding='utf-8'), identical_bytes)
 
-    def test_gemini_session_start_hook_matches_triggers_and_preserves_claude(self):
-        gemini_settings = self.project / '.gemini/settings.json'
-        gemini_settings.parent.mkdir(parents=True, exist_ok=True)
-        gemini_original = dict(theme='dark', hooks=dict(SessionStart=[dict(matcher='startup', hooks=[dict(type='command', command='echo user-gemini')])]))
-        gemini_settings.write_text(json.dumps(gemini_original), encoding='utf-8')
+    def test_antigravity_session_start_hook_and_preserves_claude(self):
+        agy_hooks = self.project / '.agents/hooks.json'
+        agy_hooks.parent.mkdir(parents=True, exist_ok=True)
+        agy_original = {
+            'lint-checker': {'PostToolUse': [{'matcher': 'run_command', 'hooks': [{'type': 'command', 'command': 'echo lint'}]}]},
+        }
+        agy_hooks.write_text(json.dumps(agy_original), encoding='utf-8')
 
         claude_settings = self.project / '.claude/settings.local.json'
         claude_settings.parent.mkdir(parents=True, exist_ok=True)
@@ -330,24 +277,36 @@ class GeminiAdapterTests(Fixture):
         self.call('integration', 'enable', '--agent', 'gemini', '--project', self.project)
         self.call('integration', 'enable', '--agent', 'claude', '--project', self.project)
 
-        gemini_updated = json.loads(gemini_settings.read_text(encoding='utf-8'))
-        self.assertEqual(gemini_updated['theme'], 'dark')
-        self.assertEqual(gemini_updated['hooks']['SessionStart'][0], gemini_original['hooks']['SessionStart'][0])
-        mask_groups = gemini_updated['hooks']['SessionStart'][1:]
-        self.assertTrue(mask_groups)
+        agy_updated = json.loads(agy_hooks.read_text(encoding='utf-8'))
+        self.assertEqual(agy_updated['lint-checker'], agy_original['lint-checker'])
+        self.assertIn('mask-readiness', agy_updated)
+        handlers = agy_updated['mask-readiness']['SessionStart']
+        self.assertEqual(len(handlers), 1)
+        self.assertEqual(handlers[0]['type'], 'command')
+        self.assertEqual(handlers[0]['timeout'], 45)
+        self.assertNotIn('matcher', handlers[0])
+        self.assertNotIn('hooks', handlers[0])
+        self.assertFalse((self.project / '.gemini/settings.json').exists())
 
-        # Mirror Gemini CLI HookPlanner.matchesContext exact trigger matching (hookPlanner.ts:87-111).
-        def matches_trigger(group, trigger):
-            matcher = (group.get('matcher') or '').strip()
-            return matcher in ('', '*') or matcher == trigger
+        # Verify Antigravity SessionStart host-hook protojson output (ready and blocked).
+        def run_host_hook():
+            run = subprocess.run([sys.executable, '-B', str(ENTRY.parent / 'mask_integration.py'), 'host-hook', str(self.home), 'gemini'],
+                                 cwd=self.project, input='{}', capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            return json.loads(run.stdout)
 
-        for trigger in ('startup', 'resume', 'clear'):
-            selected = [hook for group in mask_groups if matches_trigger(group, trigger) for hook in group['hooks']]
-            self.assertEqual(len(selected), 1, (trigger, mask_groups))
-            self.assertEqual(selected[0]['type'], 'command')
-            self.assertGreaterEqual(selected[0]['timeout'], 1000)
+        self.declare_pinned(('alpha',), fetch=False)
+        self.call('source', 'fetch', '--locked', '--offline', '--project', self.project)
+        blocked = run_host_hook()
+        self.assertIn('injectSteps', blocked)
+        self.assertIn('errorMessage', blocked['injectSteps'][0])
+        self.assertIn('systemMessage', blocked['injectSteps'][1])
+        self.call('integration', 'approve', '--project', self.project)
+        ready = run_host_hook()
+        self.assertEqual(len(ready['injectSteps']), 1)
+        self.assertIn('systemMessage', ready['injectSteps'][0])
 
-        # Claude hook contract stays intact (regex matcher and seconds timeout).
+        # Claude hook contract stays intact.
         claude_updated = json.loads(claude_settings.read_text(encoding='utf-8'))
         self.assertEqual(claude_updated['hooks']['SessionStart'][0], claude_original['hooks']['SessionStart'][0])
         claude_mask = claude_updated['hooks']['SessionStart'][1]
@@ -356,7 +315,7 @@ class GeminiAdapterTests(Fixture):
 
         self.call('integration', 'disable', '--agent', 'gemini', '--project', self.project)
         self.call('integration', 'disable', '--agent', 'claude', '--project', self.project)
-        self.assertEqual(json.loads(gemini_settings.read_text(encoding='utf-8')), gemini_original)
+        self.assertEqual(json.loads(agy_hooks.read_text(encoding='utf-8')), agy_original)
         self.assertEqual(json.loads(claude_settings.read_text(encoding='utf-8')), claude_original)
 
     def test_uninstall_releases_ownership_of_already_missing_manifest(self):

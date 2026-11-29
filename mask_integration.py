@@ -100,6 +100,10 @@ def host_settings(record):
     c.parents_safe(Path(record['root']), path)
     raw = c.read_text(path, 'integration', missing=True)
     value = c.parse_json(raw, 'integration') if raw is not None else {}
+    if record['mode'] == 'gemini':
+        if not isinstance(value, dict):
+            c.fail('integration.invalid', 'Invalid Antigravity hooks.json configuration.', 4)
+        return raw, value
     if not isinstance(value, dict) or not isinstance(value.get('hooks', {}), dict) or not isinstance(value.get('hooks', {}).get('SessionStart', []), list):
         c.fail('integration.invalid', 'Invalid host SessionStart configuration.', 4)
     return raw, value
@@ -110,10 +114,10 @@ def entries(record):
         command = shlex.join([record['interpreter'], str(Path(record['program']) / 'mask_integration.py'),
                               'host-hook', record['home'], record['mode']])
         if record['mode'] == 'gemini':
-            # Gemini CLI lifecycle hooks use exact trigger matching (or '*' for all) and millisecond timeouts.
-            group = dict(matcher='*', hooks=[dict(type='command', command=command, timeout=45000)])
-        else:
-            group = dict(matcher='startup|resume|clear|compact', hooks=[dict(type='command', command=command, timeout=45)])
+            # Antigravity hooks.json maps named hook specs; SessionStart takes a flat list of handlers with timeout in seconds.
+            spec = dict(SessionStart=[dict(type='command', command=command, timeout=45)])
+            return [dict(role='host-hook', name='mask-readiness', value=[spec])]
+        group = dict(matcher='startup|resume|clear|compact', hooks=[dict(type='command', command=command, timeout=45)])
         return [dict(role='host-hook', name='SessionStart', value=[group])]
     result = []
     for event in EVENTS:
@@ -130,6 +134,8 @@ def read_entry(record, entry):
     check_record(record)
     if entry['role'] == 'host-hook':
         _, value = host_settings(record)
+        if record['mode'] == 'gemini':
+            return [value[entry['name']]] if entry['name'] in value else []
         return [group for group in value.get('hooks', {}).get('SessionStart', []) if group in entry['value']]
     if entry['role'] == 'git-config':
         raw = c.git(Path(record['root']), 'config', '--local', '--null', '--get-all', entry['name'], optional=True)
@@ -142,8 +148,14 @@ def read_entry(record, entry):
 def write_entry(record, entry, wanted):
     if entry['role'] == 'host-hook':
         raw, value = host_settings(record)
-        groups = value.setdefault('hooks', {}).setdefault('SessionStart', [])
-        value['hooks']['SessionStart'] = [group for group in groups if group not in entry['value']] + wanted
+        if record['mode'] == 'gemini':
+            if wanted:
+                value[entry['name']] = wanted[0]
+            else:
+                value.pop(entry['name'], None)
+        else:
+            groups = value.setdefault('hooks', {}).setdefault('SessionStart', [])
+            value['hooks']['SessionStart'] = [group for group in groups if group not in entry['value']] + wanted
         c.atomic_text(host_file(record), c.text_json(value), raw)
         return
     if entry['role'] == 'git-config':
@@ -394,6 +406,15 @@ def host_hook(home, agent):
     except (OSError, c.MaskError, subprocess.TimeoutExpired):
         ready = False
         message = 'MASK readiness could not finish. Inspect pending recovery before continuing.'
+    if agent == 'gemini':
+        # Antigravity SessionStart output uses camelCase protojson injectSteps (warning-only).
+        if ready:
+            output = dict(injectSteps=[dict(systemMessage=dict(systemMessage=message))])
+        else:
+            note = message + " This hook is warning-only; strict prelaunch enforcement is 'mask launch'."
+            output = dict(injectSteps=[dict(errorMessage=dict(userMessage=message)), dict(systemMessage=dict(systemMessage=note))])
+        print(json.dumps(output))
+        return 0
     specific = dict(hookEventName='SessionStart', additionalContext=message)
     output = dict(hookSpecificOutput=specific)
     if adapters.BY_ID[agent].reload_skills:
