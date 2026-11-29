@@ -11,6 +11,7 @@ from pathlib import Path
 import mask_core as c
 import mask_fs as fs
 import mask_packages as packages
+import mask_store as store
 import mask_workflow as workflow
 from tests.support import ENTRY, Fixture, TAP
 from tests.test_profiles import ProfileFixture
@@ -37,11 +38,13 @@ class GeminiAdapterTests(Fixture):
         self.assertIn('gemini', by_id)
         gemini = by_id['gemini']
         self.assertEqual(gemini['paths'], dict(project='.gemini/skills', user='.gemini/skills'))
-        self.assertEqual(gemini['native_roles'], dict(path='.gemini/agents', suffix='.md', kind='native_role'))
+        self.assertEqual(gemini['native_roles'], dict(
+            path='.gemini/agents', suffix='.md', kind='native_role',
+            surfaces=dict(antigravity=dict(project='.agents/agents', user='.gemini/config/agents', suffix='.md')),
+        ))
         self.assertEqual(gemini['startup_config'], dict(project='.gemini/settings.json', user='.gemini/settings.json'))
         self.assertEqual(gemini['discovery_manifests'], dict(
             skills=dict(project='.agents/skills.json', user='.gemini/config/skills.json'),
-            agents=dict(project='.agents/agents.json', user='.gemini/config/agents.json'),
         ))
         self.assertIn('.gemini', gemini['package_hazards']['components'])
         self.assertIn('gemini-extension.json', gemini['package_hazards']['files'])
@@ -51,28 +54,60 @@ class GeminiAdapterTests(Fixture):
                 packages.passive_path(bad_path)
             self.assertEqual(caught.exception.code, 'skill.activation_unsupported')
 
-        valid_role = (
+        valid_gemini_cli_role = (
             '---\n'
             'name: rfc-implementer\n'
-            'description: "Gemini implementer"\n'
+            'description: "Gemini CLI implementer"\n'
+            'model: "pro"\n'
+            'max_turns: 40\n'
+            'tools:\n'
+            '  - read_file\n'
+            '  - grep_search\n'
+            '  - run_shell_command\n'
+            '  - replace\n'
+            '  - write_file\n'
+            '---\n\n# rfc-implementer\n'
+        ).encode('utf-8')
+        self.assertEqual(workflow.native('gemini', 'rfc-implementer', valid_gemini_cli_role, 'implement-rfc'), {'model': 'pro'})
+
+        valid_antigravity_role = (
+            '---\n'
+            'name: rfc-implementer\n'
+            'description: "Antigravity implementer"\n'
             'model: "pro"\n'
             'mainAgent: true\n'
             'subagent: true\n'
             'tools:\n'
             '  - read_file\n'
             '  - edit_file\n'
+            '  - write_file\n'
             '  - run_command\n'
             '---\n\n# rfc-implementer\n'
         ).encode('utf-8')
-        self.assertEqual(workflow.native('gemini', 'rfc-implementer', valid_role, 'implement-rfc'), {'model': 'pro'})
+        self.assertEqual(
+            workflow.native('gemini', 'rfc-implementer', valid_antigravity_role, 'implement-rfc', surface='antigravity'),
+            {'model': 'pro'},
+        )
 
+        # Gemini CLI strict schema rejects Antigravity fields and Antigravity tool names.
         for bad_role in (
             b'---\nname: wrong\ndescription: "x"\nmodel: "pro"\n---\n',
             b'---\nname: rfc-implementer\nhooks: bad\n---\n',
             b'---\nname: rfc-implementer\ntools:\n---\n',
+            valid_antigravity_role,
+            b'---\nname: rfc-implementer\ndescription: "x"\nmodel: "pro"\ntools:\n  - run_command\n---\n',
         ):
             with self.assertRaises(c.MaskError) as caught:
                 workflow.native('gemini', 'rfc-implementer', bad_role, 'implement-rfc')
+            self.assertEqual(caught.exception.code, 'workflow.role_invalid')
+
+        # Antigravity surface rejects Gemini CLI-only fields and Gemini CLI tool names.
+        for bad_agy_role in (
+            valid_gemini_cli_role,
+            b'---\nname: rfc-implementer\ndescription: "x"\nmodel: "pro"\ntools:\n  - run_shell_command\n---\n',
+        ):
+            with self.assertRaises(c.MaskError) as caught:
+                workflow.native('gemini', 'rfc-implementer', bad_agy_role, 'implement-rfc', surface='antigravity')
             self.assertEqual(caught.exception.code, 'workflow.role_invalid')
 
     def test_project_and_user_links_and_antigravity_manifests_lifecycle(self):
@@ -165,43 +200,71 @@ class GeminiAdapterTests(Fixture):
                     self.assertFalse((root / '.gemini/skills/alpha').exists())
                     self.assertFalse(target.exists())
 
-    def test_gemini_static_role_writes_agents_manifest_and_host_hook(self):
-        role_bytes = (
+    def test_gemini_static_role_writes_distinct_host_surfaces_and_host_hook(self):
+        cli_role_bytes = (
             '---\n'
             'name: rfc-scout\n'
-            'description: "Gemini scout"\n'
+            'description: "Gemini CLI scout"\n'
             'model: "flash"\n'
-            'permissionMode: plan\n'
-            'subagent: true\n'
+            'max_turns: 20\n'
             'tools:\n'
             '  - read_file\n'
             '  - grep_search\n'
+            '  - run_shell_command\n'
             '---\n\n# rfc-scout\n'
         ).encode('utf-8')
-        role_sha = hashlib.sha256(role_bytes).hexdigest()
+        agy_role_bytes = (
+            '---\n'
+            'name: rfc-scout\n'
+            'description: "Antigravity scout"\n'
+            'model: "flash"\n'
+            'mainAgent: false\n'
+            'subagent: true\n'
+            'tools:\n'
+            '  - read_file\n'
+            '  - run_command\n'
+            '  - manage_task\n'
+            '---\n\n# rfc-scout\n'
+        ).encode('utf-8')
+        cli_sha = hashlib.sha256(cli_role_bytes).hexdigest()
+        agy_sha = hashlib.sha256(agy_role_bytes).hexdigest()
         skill_dir = self.add_skill('gamma', 'Gamma workflow.')
         (skill_dir / 'assets').mkdir(parents=True)
-        (skill_dir / 'assets/rfc-scout.md').write_bytes(role_bytes)
+        (skill_dir / 'assets/rfc-scout-cli.md').write_bytes(cli_role_bytes)
+        (skill_dir / 'assets/rfc-scout-agy.md').write_bytes(agy_role_bytes)
         (skill_dir / 'mask-workflow.json').write_text(json.dumps(dict(
             schema_version=1,
             inputs=[],
-            native_roles=[dict(agent='gemini', name='rfc-scout', asset=dict(path='assets/rfc-scout.md', sha256=role_sha))],
+            native_roles=[
+                dict(agent='gemini', name='rfc-scout', asset=dict(path='assets/rfc-scout-cli.md', sha256=cli_sha)),
+                dict(agent='gemini', surface='antigravity', name='rfc-scout', asset=dict(path='assets/rfc-scout-agy.md', sha256=agy_sha)),
+            ],
         ), indent=2) + '\n')
-        self.publish('Add gamma with gemini static role')
+        self.publish('Add gamma with distinct Gemini CLI and Antigravity static roles')
         self.pub('tap', 'fetch', TAP)
 
         preview = self.pub('install', 'gamma', '--project', self.project, '--dry-run', '--no-update')
         self.pub('install', 'gamma', '--project', self.project, '--no-update', '--approve-plan', preview['data']['plan_hash'])
-        self.assertTrue((self.project / '.gemini/agents/rfc-scout.md').is_file())
-        agents_manifest = self.project / '.agents/agents.json'
-        self.assertTrue(agents_manifest.is_file())
-        self.assertEqual(json.loads(agents_manifest.read_text(encoding='utf-8')), dict(entries=[dict(path='.gemini/agents')]))
+        self.assertEqual((self.project / '.gemini/agents/rfc-scout.md').read_bytes(), cli_role_bytes)
+        self.assertEqual((self.project / '.agents/agents/rfc-scout.md').read_bytes(), agy_role_bytes)
+        self.assertFalse((self.project / '.agents/agents.json').exists())
 
-        # Uninstalling removes role and agents.json cleanly.
+        # Uninstalling removes both role surfaces cleanly.
         rem = self.pub('uninstall', 'gamma', '--project', self.project, '--dry-run')
         self.pub('uninstall', 'gamma', '--project', self.project, '--approve-plan', rem['data']['plan_hash'])
         self.assertFalse((self.project / '.gemini/agents/rfc-scout.md').exists())
-        self.assertFalse(agents_manifest.exists())
+        self.assertFalse((self.project / '.agents/agents/rfc-scout.md').exists())
+
+        # User scope deploys Antigravity roles into ~/.gemini/config/agents/<name>.md.
+        uprev = self.pub('install', 'gamma', '--user', '--dry-run', '--no-update')
+        self.pub('install', 'gamma', '--user', '--no-update', '--approve-plan', uprev['data']['plan_hash'])
+        self.assertEqual((self.personal / '.gemini/agents/rfc-scout.md').read_bytes(), cli_role_bytes)
+        self.assertEqual((self.personal / '.gemini/config/agents/rfc-scout.md').read_bytes(), agy_role_bytes)
+        self.assertFalse((self.personal / '.gemini/config/agents.json').exists())
+        urem = self.pub('uninstall', 'gamma', '--user', '--dry-run')
+        self.pub('uninstall', 'gamma', '--user', '--approve-plan', urem['data']['plan_hash'])
+        self.assertFalse((self.personal / '.gemini/agents/rfc-scout.md').exists())
+        self.assertFalse((self.personal / '.gemini/config/agents/rfc-scout.md').exists())
 
         # Host hook integration works for gemini (.gemini/settings.json).
         settings = self.project / '.gemini/settings.json'
@@ -214,6 +277,145 @@ class GeminiAdapterTests(Fixture):
         self.assertEqual(len(updated['hooks']['SessionStart']), 2)
         self.call('integration', 'disable', '--agent', 'gemini', '--project', self.project)
         self.assertEqual(json.loads(settings.read_text(encoding='utf-8')), original)
+
+    def test_adopt_preserves_unmanaged_manifest_appearing_after_preview(self):
+        preview = self.pub('install', 'alpha', '--project', self.project, '--dry-run', '--no-update')
+        self.pub('install', 'alpha', '--project', self.project, '--no-update', '--approve-plan', preview['data']['plan_hash'])
+        manifest_path = self.project / '.agents/skills.json'
+        identical_bytes = manifest_path.read_text(encoding='utf-8')
+        row = json.loads((self.project / '.mask.lock.json').read_text(encoding='utf-8'))['packages'][0]
+        target = store.location(self.home, row['payload_digest'], 'alpha')[1]
+
+        self.call('project', 'unregister', '--project', self.project, '--keep-links')
+        manifest_path.unlink()
+        self.call('project', 'register', '--project', self.project)
+
+        adopt_args = ('link', 'adopt', '--project', self.project, '--skill', 'alpha', '--target', 'gemini', '--expect-source', target)
+        adopt_preview = self.call(*adopt_args, '--dry-run')
+        # A byte-identical unmanaged manifest appears after preview.
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        manifest_path.write_text(identical_bytes, encoding='utf-8')
+        self.call(*adopt_args, '--expect-plan-hash', adopt_preview['data']['plan_hash'])
+
+        state = json.loads((self.home / 'state.json').read_text(encoding='utf-8'))
+        self.assertNotIn('discovery_manifests', state['projects'][str(self.project)])
+
+        # Adopting the remaining links and attempting repair/apply must collide and preserve the file.
+        for agent in ('claude', 'codex'):
+            other = ('link', 'adopt', '--project', self.project, '--skill', 'alpha', '--target', agent, '--expect-source', target)
+            p = self.call(*other, '--dry-run')
+            self.call(*other, '--expect-plan-hash', p['data']['plan_hash'])
+        collision = self.pub('repair', '--project', self.project, '--offline', code=4)
+        self.assertEqual(collision['error']['code'], 'target.collision')
+        self.assertEqual(manifest_path.read_text(encoding='utf-8'), identical_bytes)
+
+        # Uninstalling alpha removes the adopted symlink but must never claim or delete the unmanaged manifest.
+        rem_prev = self.pub('uninstall', 'alpha', '--project', self.project, '--dry-run')
+        self.pub('uninstall', 'alpha', '--project', self.project, '--approve-plan', rem_prev['data']['plan_hash'])
+        self.assertFalse((self.project / '.gemini/skills/alpha').exists())
+        self.assertTrue(manifest_path.is_file())
+        self.assertEqual(manifest_path.read_text(encoding='utf-8'), identical_bytes)
+
+    def test_gemini_session_start_hook_matches_triggers_and_preserves_claude(self):
+        gemini_settings = self.project / '.gemini/settings.json'
+        gemini_settings.parent.mkdir(parents=True, exist_ok=True)
+        gemini_original = dict(theme='dark', hooks=dict(SessionStart=[dict(matcher='startup', hooks=[dict(type='command', command='echo user-gemini')])]))
+        gemini_settings.write_text(json.dumps(gemini_original), encoding='utf-8')
+
+        claude_settings = self.project / '.claude/settings.local.json'
+        claude_settings.parent.mkdir(parents=True, exist_ok=True)
+        claude_original = dict(hooks=dict(SessionStart=[dict(matcher='startup', hooks=[dict(type='command', command='echo user-claude')])]))
+        claude_settings.write_text(json.dumps(claude_original), encoding='utf-8')
+
+        self.call('integration', 'enable', '--agent', 'gemini', '--project', self.project)
+        self.call('integration', 'enable', '--agent', 'claude', '--project', self.project)
+
+        gemini_updated = json.loads(gemini_settings.read_text(encoding='utf-8'))
+        self.assertEqual(gemini_updated['theme'], 'dark')
+        self.assertEqual(gemini_updated['hooks']['SessionStart'][0], gemini_original['hooks']['SessionStart'][0])
+        mask_groups = gemini_updated['hooks']['SessionStart'][1:]
+        self.assertTrue(mask_groups)
+
+        # Mirror Gemini CLI HookPlanner.matchesContext exact trigger matching (hookPlanner.ts:87-111).
+        def matches_trigger(group, trigger):
+            matcher = (group.get('matcher') or '').strip()
+            return matcher in ('', '*') or matcher == trigger
+
+        for trigger in ('startup', 'resume', 'clear'):
+            selected = [hook for group in mask_groups if matches_trigger(group, trigger) for hook in group['hooks']]
+            self.assertEqual(len(selected), 1, (trigger, mask_groups))
+            self.assertEqual(selected[0]['type'], 'command')
+            self.assertGreaterEqual(selected[0]['timeout'], 1000)
+
+        # Claude hook contract stays intact (regex matcher and seconds timeout).
+        claude_updated = json.loads(claude_settings.read_text(encoding='utf-8'))
+        self.assertEqual(claude_updated['hooks']['SessionStart'][0], claude_original['hooks']['SessionStart'][0])
+        claude_mask = claude_updated['hooks']['SessionStart'][1]
+        self.assertEqual(claude_mask['matcher'], 'startup|resume|clear|compact')
+        self.assertEqual(claude_mask['hooks'][0]['timeout'], 45)
+
+        self.call('integration', 'disable', '--agent', 'gemini', '--project', self.project)
+        self.call('integration', 'disable', '--agent', 'claude', '--project', self.project)
+        self.assertEqual(json.loads(gemini_settings.read_text(encoding='utf-8')), gemini_original)
+        self.assertEqual(json.loads(claude_settings.read_text(encoding='utf-8')), claude_original)
+
+    def test_uninstall_releases_ownership_of_already_missing_manifest(self):
+        for scope, scope_args, manifest_path, link_path in (
+            ('project', ('--project', self.project), self.project / '.agents/skills.json', self.project / '.gemini/skills/alpha'),
+            ('user', ('--user',), self.personal / '.gemini/config/skills.json', self.personal / '.gemini/skills/alpha'),
+        ):
+            with self.subTest(scope=scope):
+                prev = self.pub('install', 'alpha', *scope_args, '--dry-run', '--no-update')
+                self.pub('install', 'alpha', *scope_args, '--no-update', '--approve-plan', prev['data']['plan_hash'])
+                self.assertTrue(manifest_path.is_file())
+                manifest_path.unlink()
+
+                rem_prev = self.pub('uninstall', 'alpha', *scope_args, '--dry-run')
+                self.pub('uninstall', 'alpha', *scope_args, '--approve-plan', rem_prev['data']['plan_hash'])
+                self.assertFalse(link_path.exists())
+                self.assertFalse(manifest_path.exists())
+                state = json.loads((self.home / 'state.json').read_text(encoding='utf-8'))
+                record = state['projects'][str(self.project)] if scope == 'project' else state['user']
+                self.assertNotIn('discovery_manifests', record)
+
+        # Drift protection for edited manifests stays intact on uninstall.
+        prev = self.pub('install', 'alpha', '--project', self.project, '--dry-run', '--no-update')
+        self.pub('install', 'alpha', '--project', self.project, '--no-update', '--approve-plan', prev['data']['plan_hash'])
+        manifest_path = self.project / '.agents/skills.json'
+        edited = '{"entries": [{"path": "/user/edited"}]}\n'
+        manifest_path.write_text(edited, encoding='utf-8')
+        failed = self.pub('uninstall', 'alpha', '--project', self.project, '--dry-run', code=4)
+        self.assertEqual(failed['error']['code'], 'target.drift')
+        self.assertEqual(manifest_path.read_text(encoding='utf-8'), edited)
+
+    def test_dev_link_aliased_directory_selects_only_approved_directory(self):
+        # Map skill id 'alpha' to 'skills/alias-alpha' beside a neighboring package and decoy 'skills/alpha'.
+        alias_dir = self.source / 'skills/alias-alpha'
+        (self.source / 'skills/alpha').rename(alias_dir)
+        decoy = self.source / 'skills/alpha'
+        decoy.mkdir()
+        (decoy / 'SKILL.md').write_text('---\nname: alpha\ndescription: Unapproved decoy\n---\n', encoding='utf-8', newline='\n')
+        neighbor = self.source / 'skills/neighbor'
+        neighbor.mkdir()
+        (neighbor / 'SKILL.md').write_text('---\nname: neighbor\ndescription: Unselected neighbor\n---\n', encoding='utf-8', newline='\n')
+        (self.source / 'mask-source.json').write_text(json.dumps(dict(
+            schema_version=1,
+            packages=dict(alpha='skills/alias-alpha', beta='skills/beta'),
+        ), indent=2) + '\n', encoding='utf-8', newline='\n')
+        self.git(self.source, 'add', 'mask-source.json')
+        self.publish('Map alpha to skills/alias-alpha beside neighbor')
+        self.call('tap', 'remove', TAP)
+        self.authoring_init()
+        self.pub('tap', 'fetch', TAP)
+
+        prev = self.pub('install', 'alpha', '--project', self.project, '--dry-run', '--no-update')
+        self.pub('install', 'alpha', '--project', self.project, '--no-update', '--approve-plan', prev['data']['plan_hash'])
+        self.call('source', 'dev-link', TAP + '/alpha', '--project', self.project, '--authoring-root', self.source)
+
+        link = self.project / '.gemini/skills/alpha'
+        self.assertEqual(link.resolve(), alias_dir.resolve())
+        manifest = json.loads((self.project / '.agents/skills.json').read_text(encoding='utf-8'))
+        self.assertEqual(manifest, dict(entries=[dict(path=str((self.source / 'skills').resolve()), include_only=['alias-alpha'])]))
 
 
 class GeminiFleetUninstallTests(ProfileFixture):

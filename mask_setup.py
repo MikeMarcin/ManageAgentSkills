@@ -107,9 +107,10 @@ def describe(entry, report, desc, action_id, roles, package_sha256):
     """The frozen identity of one action for one consumer, plus the disclosure a human or automation reviews."""
     action = desc['setup'][action_id]
     inputs_by_id = {row['id']: row for row in report['inputs']}
+    ordered = sorted(roles, key=lambda item: (item[0], item[1] or '', item[2]))
     row = dict(root=entry['root'], scope=entry['scope'], skill=report['skill'], coordinate=report['package']['coordinate'], action=action_id,
                subject=f"{report['package']['coordinate']}:{action_id}", entrypoint=action['entrypoint'], path=str(Path(report['package']['root']) / action['entrypoint']),
-               timeout_seconds=action['timeout_seconds'], native_roles=[dict(agent=agent, name=name) for agent, name in sorted(roles)],
+               timeout_seconds=action['timeout_seconds'], native_roles=[workflow.role_entry_dict(agent, name, surface) for agent, surface, name in ordered],
                inputs=[dict(id=name, path=inputs_by_id[name]['path'], sha256=inputs_by_id[name]['sha256']) for name in action['inputs']],
                parameters=action['parameters'], package_sha256=package_sha256, descriptor_sha256=desc['digest'], role_inputs_sha256=workflow.role_inputs(desc),
                interpreter=interpreter(), state='proposed', granted_by=None)
@@ -125,7 +126,7 @@ def proposals(planned, *, repair=False):
             wanted = {}
             for role in report['roles'] if report['workflow'] == 'declared' else []:
                 if role['state'] in (('setup_required', 'modified') if repair else ('setup_required',)) and role['producer'] == 'setup':
-                    wanted.setdefault(role['setup'], []).append((role['agent'], role['name']))
+                    wanted.setdefault(role['setup'], []).append((role['agent'], role.get('surface'), role['name']))
             if not wanted:
                 continue
             blocked = [row['id'] for row in report['inputs'] if row['state'] in ('missing', 'invalid')]
@@ -141,7 +142,7 @@ def proposals(planned, *, repair=False):
             for action_id, roles in sorted(wanted.items()):
                 row = describe(entry, report, desc, action_id, roles, package_sha256)
                 occupied = [role['path'] for role in report['roles']
-                            if (role['agent'], role['name']) in roles and role.get('observed_sha256')
+                            if (role['agent'], role.get('surface'), role['name']) in roles and role.get('observed_sha256')
                             and role.get('ownership') != 'package-managed']
                 if occupied and not repair:
                     # Consent to run a generator cannot authorize replacing repository files.
@@ -156,7 +157,7 @@ def disclosure(row):
     """What consent shows: skill, source and content fingerprint, the exact interpreter and script, and the targets."""
     return dict(kind='setup.run', status='planned', skill=row['skill'], coordinate=row['coordinate'], action=row['action'], root=row['root'],
                 fingerprint=row['package_sha256'].removeprefix('sha256:')[:12], interpreter=row['interpreter']['executable'], path=row['path'],
-                native_roles=[f"{role['agent']}/{role['name']}" for role in row['native_roles']])
+                native_roles=[workflow.role_label(role['agent'], role['name'], role.get('surface')) for role in row['native_roles']])
 
 
 def authorize(args, output, planned, rows):
@@ -221,44 +222,68 @@ def run_action(work, snapshot_root, root, row):
 
 
 def collect_outputs(work, row):
-    """Exactly STAGE/AGENT/NAME.ext per requested role, regular files only; anything else refuses the whole stage."""
+    """Exactly STAGE/AGENT[/SURFACE]/NAME.ext per requested role, regular files only; anything else refuses the whole stage."""
     out = work / 'output'
-    expected = {}
+    expected_files = {}
+    expected_surfaces = {}
     for role in row['native_roles']:
-        expected.setdefault(role['agent'], {})[Path(adapters.role_relative(role['agent'], row['scope'], role['name'])).name] = role['name']
+        agent, surface, name = role['agent'], role.get('surface'), role['name']
+        filename = Path(adapters.role_relative(agent, row['scope'], name, surface=surface)).name
+        if surface is None:
+            expected_files.setdefault(agent, {})[filename] = name
+        else:
+            expected_surfaces.setdefault(agent, {}).setdefault(surface, {})[filename] = name
+    expected_agents = set(expected_files) | set(expected_surfaces)
 
     def refuse(message, path):
         row.update(state='refused', detail=message)
         c.fail('setup.outputs_invalid', message, 4, action=row['subject'], path=str(path))
 
-    def entries(directory, admitted, directories):
-        found = {}
+    def entries(directory, admitted_files, admitted_dirs):
+        found_files, found_dirs = {}, {}
         for entry in os.scandir(directory):
-            contained = entry.is_dir(follow_symlinks=False) if directories else entry.is_file(follow_symlinks=False)
-            if entry.is_symlink() or not contained or entry.name not in admitted:
-                refuse('Unexpected stage entry; only AGENT/NAME.ext regular files for the requested roles are admitted.', entry.path)
-            found[entry.name] = Path(entry.path)
-        missing = sorted(set(admitted) - set(found))
+            if entry.is_symlink():
+                refuse('Unexpected stage entry; only AGENT[/SURFACE]/NAME.ext regular files for the requested roles are admitted.', entry.path)
+            if entry.is_dir(follow_symlinks=False) and entry.name in admitted_dirs:
+                found_dirs[entry.name] = Path(entry.path)
+            elif entry.is_file(follow_symlinks=False) and entry.name in admitted_files:
+                found_files[entry.name] = Path(entry.path)
+            else:
+                refuse('Unexpected stage entry; only AGENT[/SURFACE]/NAME.ext regular files for the requested roles are admitted.', entry.path)
+        missing = sorted((set(admitted_files) - set(found_files)) | (set(admitted_dirs) - set(found_dirs)))
         if missing:
             refuse('The stage is missing a requested output.', directory / missing[0])
-        return found
+        return found_files, found_dirs
+
+    def read_validated(agent, surface, role_name, path):
+        if path.stat().st_size > workflow.ASSET_BYTES:
+            refuse('A staged role exceeds the role size bound.', path)
+        data = path.read_bytes()
+        try:
+            workflow.native(agent, role_name, data, row['skill'], surface=surface)
+        except c.MaskError as error:
+            refuse(f'A staged role is not a supported native role: {str(error)}', path)
+        return data
 
     for entry in os.scandir(work):
         if entry.is_symlink() or entry.name not in ('request.json', 'output') or (entry.name == 'output') != entry.is_dir(follow_symlinks=False):
-            refuse('The stage received an entry outside its output root; only AGENT/NAME.ext regular files under the output root are admitted.', entry.path)
+            refuse('The stage received an entry outside its output root; only AGENT[/SURFACE]/NAME.ext regular files under the output root are admitted.', entry.path)
     if c.kind(out) != 'directory':
         refuse('The stage output root was replaced.', out)
     outputs = {}
-    for agent, directory in entries(out, expected, True).items():
-        for name, path in entries(directory, expected[agent], False).items():
-            if path.stat().st_size > workflow.ASSET_BYTES:
-                refuse('A staged role exceeds the role size bound.', path)
-            data = path.read_bytes()
-            try:
-                workflow.native(agent, expected[agent][name], data, row['skill'])
-            except c.MaskError as error:
-                refuse(f'A staged role is not a supported native role: {str(error)}', path)
-            outputs[(agent, expected[agent][name])] = data
+    _, agent_dirs = entries(out, (), expected_agents)
+    for agent, directory in agent_dirs.items():
+        files_map = expected_files.get(agent, {})
+        surf_map = expected_surfaces.get(agent, {})
+        found_files, found_surfaces = entries(directory, files_map, surf_map)
+        for filename, path in found_files.items():
+            role_name = files_map[filename]
+            outputs[(agent, None, role_name)] = read_validated(agent, None, role_name, path)
+        for surface, sdir in found_surfaces.items():
+            sfiles, _ = entries(sdir, surf_map[surface], ())
+            for filename, path in sfiles.items():
+                role_name = surf_map[surface][filename]
+                outputs[(agent, surface, role_name)] = read_validated(agent, surface, role_name, path)
     return outputs
 
 
@@ -278,7 +303,7 @@ def lock_text(facts, report):
                  role_inputs_sha256=facts['role_inputs_sha256'],
                  parameters_sha256=c.digest({action['action']: action['parameters'] for action in facts['actions']}).removeprefix('sha256:'),
                  inputs={row['id']: row['sha256'] for row in report['inputs']}, input_paths={row['id']: row['path'] for row in report['inputs']},
-                 roles=[dict(agent=row['agent'], name=row['name'], sha256=row['expected_sha256']) for row in vouchable(report)])
+                 roles=[workflow.role_entry_dict(row['agent'], row['name'], row.get('surface'), sha256=row['expected_sha256']) for row in vouchable(report)])
     return c.text_json(value)
 
 
@@ -313,7 +338,7 @@ def recheck(planned, rows, *, ran=False):
     desc = workflow.descriptor(workflow.PackageView(root=Path(report['package']['root'])), skill, entry['scope']) if report['package']['root'] else None
     package_sha256 = snapshot(Path(report['package']['root'])) if report['package']['root'] else None
     for row in rows:
-        fresh = describe(entry, report, desc, row['action'], [(role['agent'], role['name']) for role in row['native_roles']], package_sha256) if desc and row['action'] in desc['setup'] else None
+        fresh = describe(entry, report, desc, row['action'], [(role['agent'], role.get('surface'), role['name']) for role in row['native_roles']], package_sha256) if desc and row['action'] in desc['setup'] else None
         if fresh is None or fresh['fingerprint'] != row['fingerprint']:
             stale(rows, ran, 'the package, descriptor, consumer inputs or interpreter changed')
     return report
@@ -363,7 +388,7 @@ def publish(output, home, replan, rows):
     skill = rows[0]['skill']
     base = replan()
     report = recheck(base, rows)
-    observed_roles = {(role['agent'], role['name']): role.get('observed_sha256') for role in report['roles']}
+    observed_roles = {(role['agent'], role.get('surface'), role['name']): role.get('observed_sha256') for role in report['roles']}
     if c.kind(home / 'pending.json') != 'missing':
         c.fail('recovery.required', 'Inspect and recover the pending operation first.', 8)
     transaction = str(uuid.uuid4())
@@ -390,7 +415,7 @@ def publish(output, home, replan, rows):
             progress.phase(f"Running {row['subject']}", root=root)
             outputs.update(run_action(stage / f'action-{index}', package_root, root, row))
             fs.checkpoint('setup.exited')
-        staged = {(skill, agent, name): data for (agent, name), data in outputs.items()}
+        staged = {(skill, agent, surface, name): data for (agent, surface, name), data in outputs.items()}
         progress.phase('Validating setup outputs', root=root)
         after = replan(staged={str(root): staged})
         report = recheck(after, rows, ran=True)
@@ -398,7 +423,7 @@ def publish(output, home, replan, rows):
         check_retired_snapshot(base, after)
         if rows[0].get('granted_by') in ('repair', 'approve-plan', 'prompt'):
             for role in report['roles']:
-                key = (role['agent'], role['name'])
+                key = (role['agent'], role.get('surface'), role['name'])
                 if key in outputs and role.get('observed_sha256') != observed_roles.get(key):
                     stale(rows, True, 'a role destination changed during setup')
         lock_relative = workflow.lock_relative(skill)
@@ -416,8 +441,8 @@ def publish(output, home, replan, rows):
         output['actions'].extend(after['actions'])
         progress.phase('Publishing roles', root=root)
         fs.execute(after, home, output, pending=staged_pending)
-        preserved = [f"{role['agent']}/{role['name']}: {role['state']}" for role in report['roles']
-                     if (role['agent'], role['name']) in outputs and role['state'] not in ('ok', 'missing', 'stale')]
+        preserved = [f"{workflow.role_label(role['agent'], role['name'], role.get('surface'))}: {role['state']}" for role in report['roles']
+                     if (role['agent'], role.get('surface'), role['name']) in outputs and role['state'] not in ('ok', 'missing', 'stale')]
         for row in rows:
             row.update(state='partial' if preserved else 'published', detail='preserved without publication: ' + ', '.join(preserved) if preserved else 'staged outputs were validated and published; readiness is rechecked below')
     except (Exception, KeyboardInterrupt) as error:
@@ -465,9 +490,10 @@ def validate_journal(pending):
                 or not isinstance(action['native_roles'], list) or not action['native_roles'] or not isinstance(action['inputs'], list)):
             c.fail('recovery.conflict', 'Unsafe pending setup action.', 8)
         for role in action['native_roles']:
-            c.fields(role, ('agent', 'name'), family='recovery')
+            c.fields(role, ('agent', 'name'), ('surface',), family='recovery')
             if role['agent'] not in adapters.BY_ID:
                 c.fail('recovery.conflict', 'Unsafe pending setup role.', 8)
+            workflow.validate_surface(role['agent'], role.get('surface'), family='recovery')
             workflow.identifier(role['name'], 'role')
         for row in action['inputs']:
             c.fields(row, ('id', 'path', 'sha256'), family='recovery')

@@ -102,6 +102,11 @@
                     "name": {
                       "type": "string"
                     },
+                    "surface": {
+                      "enum": [
+                        "antigravity"
+                      ]
+                    },
                     "sha256": {
                       "type": "string",
                       "pattern": "^[a-f0-9]{64}$"
@@ -293,6 +298,11 @@
                     },
                     "name": {
                       "type": "string"
+                    },
+                    "surface": {
+                      "enum": [
+                        "antigravity"
+                      ]
                     },
                     "sha256": {
                       "type": "string",

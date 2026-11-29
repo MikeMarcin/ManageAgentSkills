@@ -298,7 +298,7 @@ def unrelated_upgrade_head(pending, root, expected, actual):
     # user-authored skills elsewhere in the same agent discovery directory.
     paths = {'.mask.json', '.mask.lock.json', '.mask', 'AGENTS.md', 'GEMINI.md',
              '.codex/config.toml', '.claude/settings.json', '.claude/settings.local.json',
-             '.gemini/settings.json', '.agents/skills.json', '.agents/agents.json'}
+             '.gemini/settings.json', '.agents/skills.json'}
     for side in ('before_state', 'after_state'):
         record = c.consumer_records(pending[side]).get(str(root), {})
         paths.update(record.get('links', {}))

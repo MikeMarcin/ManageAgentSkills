@@ -245,6 +245,10 @@ class UserScopeTests(Fixture):
             args = ('link', 'adopt', '--user', '--skill', 'alpha', '--target', agent, '--expect-source', target)
             preview = self.call(*args, '--dry-run')
             self.call(*args, '--expect-plan-hash', preview['data']['plan_hash'])
+        # The abandoned discovery manifest stays unmanaged until the user removes it.
+        self.assertEqual(self.call('apply', '--user', code=4)['error']['code'], 'target.collision')
+        (self.personal / '.gemini/config/skills.json').unlink()
+        self.assertTrue(self.call('apply', '--user')['changed'])
         self.assertFalse(self.call('apply', '--user')['changed'])
         self.assertEqual(self.user_links(), ['.agents/skills/alpha', '.claude/skills/alpha', '.gemini/skills/alpha'])
         self.call('user', 'unregister')

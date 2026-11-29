@@ -54,8 +54,8 @@ def desired_discovery_manifests(root, scope, next_record, config, home):
             by_parent = {}
             for link in next_record['links'].values():
                 if link['target'] == adapter.id:
-                    parent = str(pinned.target(link, config, home).parent)
-                    by_parent.setdefault(parent, set()).add(link['skill'])
+                    target = pinned.target(link, config, home)
+                    by_parent.setdefault(str(target.parent), set()).add(target.name)
             if by_parent:
                 entries = [dict(path=parent, include_only=sorted(names)) for parent, names in sorted(by_parent.items())]
                 content = c.text_json(dict(entries=entries))
@@ -259,7 +259,7 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
                     after_text = wanted_item['content'] if wanted_item is not None else None
                     if wanted_item is not None:
                         next_manifests[relative] = dict(agent=wanted_item['agent'], kind=wanted_item['kind'], sha256=wanted_item['sha256'])
-                    if before != after_text:
+                    if before != after_text or (old_item is not None and wanted_item is None):
                         meta = wanted_item or old_item
                         discovery_manifest_writes.append(dict(root=key, relative=relative, agent=meta['agent'], kind=meta['kind'], before=before, after=after_text))
                         actions.append(dict(kind='discovery_manifest.write' if after_text is not None else 'discovery_manifest.remove', status='planned', path=str(path), target=meta['agent'], manifest_kind=meta['kind']))
@@ -535,6 +535,11 @@ def validate_pending(pending, home):
                         c.fail('recovery.conflict', 'Pending discovery manifest disagrees with ownership state.', 8)
                 elif side == 'after' and owned is not None:
                     c.fail('recovery.conflict', 'Pending discovery manifest omits its desired ownership target.', 8)
+            if entry['before'] is None and entry['after'] is None:
+                old_owned = (before_records.get(entry['root']) or {}).get('discovery_manifests', {}).get(entry['relative'])
+                new_owned = (after_records.get(entry['root']) or {}).get('discovery_manifests', {}).get(entry['relative'])
+                if not old_owned or new_owned is not None or old_owned['agent'] != entry['agent'] or old_owned['kind'] != entry['kind']:
+                    c.fail('recovery.conflict', 'Pending discovery manifest release requires retiring existing ownership.', 8)
     for root in selected:
         old_dm = (before_records.get(root) or {}).get('discovery_manifests', {})
         new_dm = (after_records.get(root) or {}).get('discovery_manifests', {})
@@ -1058,14 +1063,5 @@ def adopt(config, state, root, identifier, target, expected_source, output, home
         after = copy.deepcopy(state)
         consumer = c.consumer_records(after)[str(root)]
         consumer['links'][relative] = dict(wanted, link_text=current['link_text'])
-        skills_rel = adapters.BY_ID[target].manifest_path(scope, 'skills')
-        if skills_rel is not None and skills_rel not in consumer.get('discovery_manifests', {}):
-            wanted_dm = desired_discovery_manifests(root, scope, consumer, config, home).get(skills_rel)
-            if wanted_dm is not None:
-                dm_path = root / skills_rel
-                c.parents_safe(root, dm_path)
-                if c.kind(dm_path) == 'file' and c.read_text(dm_path, 'manifest', missing=True) == wanted_dm['content']:
-                    consumer.setdefault('discovery_manifests', {})[skills_rel] = dict(
-                        agent=wanted_dm['agent'], kind=wanted_dm['kind'], sha256=wanted_dm['sha256'])
         c.save_state(home, state, after)
         output.update(changed=True, transaction='committed')

@@ -109,7 +109,11 @@ def entries(record):
     if record['mode'] in adapters.BY_ID:
         command = shlex.join([record['interpreter'], str(Path(record['program']) / 'mask_integration.py'),
                               'host-hook', record['home'], record['mode']])
-        group = dict(matcher='startup|resume|clear|compact', hooks=[dict(type='command', command=command, timeout=45)])
+        if record['mode'] == 'gemini':
+            # Gemini CLI lifecycle hooks use exact trigger matching (or '*' for all) and millisecond timeouts.
+            group = dict(matcher='*', hooks=[dict(type='command', command=command, timeout=45000)])
+        else:
+            group = dict(matcher='startup|resume|clear|compact', hooks=[dict(type='command', command=command, timeout=45)])
         return [dict(role='host-hook', name='SessionStart', value=[group])]
     result = []
     for event in EVENTS:

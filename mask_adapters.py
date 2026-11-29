@@ -31,10 +31,14 @@ class Adapter:
     host_gate_enforcement: str = 'not_verified'
     roles_path: str = ''
     role_suffix: str = ''
+    role_surfaces: tuple[tuple[str, str, str], ...] = ()
     skill_manifest_project: str = ''
     skill_manifest_user: str = ''
     agent_manifest_project: str = ''
     agent_manifest_user: str = ''
+
+    def surfaces(self):
+        return tuple(surface for surface, _, _ in self.role_surfaces)
 
     def path(self, scope):
         if scope not in ('project', 'user'):
@@ -46,10 +50,16 @@ class Adapter:
             raise ValueError('Unknown consumer scope')
         return self.project_config if scope == 'project' else self.user_config
 
-    def role_relative(self, scope, name):
+    def role_relative(self, scope, name, surface=None):
         if scope not in ('project', 'user') or not self.roles_path:
             raise ValueError('Unsupported native role destination')
-        return f'{self.roles_path}/{name}{self.role_suffix}'
+        if surface is None:
+            return f'{self.roles_path}/{name}{self.role_suffix}'
+        for sid, project_dir, user_dir in self.role_surfaces:
+            if sid == surface:
+                base = project_dir if scope == 'project' else user_dir
+                return f'{base}/{name}{self.role_suffix}'
+        raise ValueError('Unsupported native role surface')
 
     def manifest_path(self, scope, kind):
         if scope not in ('project', 'user') or kind not in ('skills', 'agents'):
@@ -66,8 +76,12 @@ class Adapter:
             scoped = {scope: self.manifest_path(scope, kind) for scope in ('project', 'user')}
             if any(scoped.values()):
                 manifests[kind] = scoped
+        role_info = dict(path=self.roles_path or None, suffix=self.role_suffix or None, kind='native_role')
+        if self.role_surfaces:
+            role_info['surfaces'] = {sid: dict(project=project_dir, user=user_dir, suffix=self.role_suffix)
+                                     for sid, project_dir, user_dir in self.role_surfaces}
         return dict(id=self.id, paths={scope: self.path(scope) for scope in ('project', 'user')},
-                    native_roles=dict(path=self.roles_path or None, suffix=self.role_suffix or None, kind='native_role'),
+                    native_roles=role_info,
                     discovery_manifests=manifests or None,
                     startup_config={scope: self.config_path(scope) for scope in ('project', 'user')},
                     platforms=dict(self.platform_evidence),
@@ -96,8 +110,8 @@ BUILTINS = (
             ('hooks', 'mcp', 'mcpservers', 'mcp-servers', 'plugin', 'plugins'),
             platform_evidence=(('macos', 'best_effort_unverified'), ('windows', 'best_effort_unverified'), ('linux', 'best_effort_unverified')),
             evidence='docs/development/readiness-acceptance.md', roles_path='.gemini/agents', role_suffix='.md',
-            skill_manifest_project='.agents/skills.json', skill_manifest_user='.gemini/config/skills.json',
-            agent_manifest_project='.agents/agents.json', agent_manifest_user='.gemini/config/agents.json'),
+            role_surfaces=(('antigravity', '.agents/agents', '.gemini/config/agents'),),
+            skill_manifest_project='.agents/skills.json', skill_manifest_user='.gemini/config/skills.json'),
 )
 BY_ID = MappingProxyType({adapter.id: adapter for adapter in BUILTINS})
 # Git and common plugin envelopes are refused regardless of the requested agent.
@@ -119,9 +133,14 @@ def relative(agent, scope, identifier):
     return BY_ID[agent].path(scope) + '/' + identifier
 
 
-def role_relative(agent, scope, name):
+def role_relative(agent, scope, name, surface=None):
     """Typed native-role destination: the built-in adapter, never the package, chooses the path."""
-    return BY_ID[agent].role_relative(scope, name)
+    return BY_ID[agent].role_relative(scope, name, surface=surface)
+
+
+def role_surfaces(agent):
+    """Optional named companion role surfaces supported by a built-in adapter."""
+    return BY_ID[agent].surfaces()
 
 
 def manifest_paths(scope='project'):

@@ -50,8 +50,9 @@ protection remains in force for unsafe paths and unmanaged skill directories.
 ## Files and targeting
 
 Commit `.mask.json` and `.mask.lock.json` for reproducibility. Generated skill links
-under `.agents/skills/`, `.claude/skills/` and `.gemini/skills/`, plus managed
-Antigravity discovery manifests (`.agents/skills.json`, `.agents/agents.json`),
+under `.agents/skills/`, `.claude/skills/` and `.gemini/skills/`, managed
+Antigravity skill discovery manifests (`.agents/skills.json`), and generated native
+roles (`.agents/agents/`, `.claude/agents/`, `.codex/agents/`, `.gemini/agents/`)
 should be ignored. Workflow context under
 `.mask/skill-config/SKILL/` belongs to the consumer and may need to be committed.
 Generated evidence lives under `.mask/generated/SKILL/`; the current native-role lock
