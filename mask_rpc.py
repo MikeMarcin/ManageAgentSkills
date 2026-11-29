@@ -336,7 +336,8 @@ def finish_receipt(home, intent, policy):
             pending_guard(home)
         if marker.get('scope') not in policy['scopes']:
             c.fail('fleet.scope_denied', 'The recorded operation scope is no longer authorized.', 4)
-        fs.check_current(pending, home)
+        if fs.check_current(pending, home):
+            pending_guard(home)
         root, = map(Path, pending['selected'])
         after = c.consumer_records(pending['after_state'])[str(root)]
         retained = {root / rel: dict(type='symlink', link_text=link['link_text']) for rel, link in after['links'].items()}

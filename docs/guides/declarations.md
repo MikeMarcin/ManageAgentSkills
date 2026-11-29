@@ -51,12 +51,20 @@ protection remains in force for unsafe paths and unmanaged skill directories.
 
 Commit `.mask.json` and `.mask.lock.json` for reproducibility. Generated skill links
 under `.agents/skills/`, `.claude/skills/` and `.gemini/skills/`, managed
-Antigravity skill discovery manifests (`.agents/skills.json`), and generated native
+Antigravity skill discovery manifests (`.agents/skills.json`), the checkout-local
+Antigravity cache (`/.mask/antigravity/` in Git ignore syntax), and generated native
 roles (`.agents/agents/`, `.claude/agents/`, `.codex/agents/`)
 should be ignored. Workflow context under
 `.mask/skill-config/SKILL/` belongs to the consumer and may need to be committed.
 Generated evidence lives under `.mask/generated/SKILL/`; the current native-role lock
 vouches for generated files and is not disposable while those files are active.
+
+Antigravity project manifests refer to the exact active packages inside the checkout.
+Uninstall and unregister remove the owned discovery entries, except when you request
+`unregister --keep-links`. The project cache retains verified versions for reuse and
+recovery. `mask recover --rollback --json` reports verified unreferenced versions
+from the interrupted transaction in `retained_project_artifacts`. `mask cleanup`
+handles the machine store and leaves this project cache alone.
 
 Bindings may select source/skill, explicit ref/commit, agents, applicability and an
 optional `pinned: true` hold. Holds preserve the current lock during upgrade without

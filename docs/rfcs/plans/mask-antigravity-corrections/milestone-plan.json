@@ -1,0 +1,29 @@
+{
+  "schema": "implement-rfc.milestone-plan.v1",
+  "id": "mask-antigravity-corrections",
+  "scope": {
+    "issues": [
+      "MASK-0158"
+    ]
+  },
+  "milestones": [
+    {
+      "id": "antigravity-project-and-host",
+      "outcome": "MASK deploys discoverable project-scoped Antigravity skills from exact selections and uses the documented Antigravity CLI, role and startup hook interfaces.",
+      "work": [
+        {
+          "issue": "MASK-0158"
+        }
+      ],
+      "depends_on": [],
+      "exit_criteria": [
+        "A disposable project discovers only selected exact package paths inside the checkout. Existing Antigravity project installations reconcile safely, and no personal or legacy Gemini CLI migration is performed.",
+        "Preview, owned/unmanaged collision, repair, upgrade, uninstall and interruption checks exercise the public CLI and its durable effects.",
+        "The public launch and startup paths use agy and non-fatal warnings. The passive role validator accepts supported Antigravity metadata and rejects invalid or active behavior."
+      ],
+      "boundary": "Apply the Antigravity adapter correction in MASK on main. Leave Gemini CLI migration and real consumer changes outside this milestone."
+    }
+  ],
+  "coverage": "complete",
+  "unplanned_work": []
+}

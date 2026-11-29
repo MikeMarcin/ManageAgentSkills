@@ -52,7 +52,7 @@ are publisher assertions, never evidence that a skill was tested. Explicit
 incompatible requests block; implicit `all` can exclude incompatible agents.
 Requirements are informational and never execute or install tools.
 
-Local policy defaults to Claude, Codex and Gemini without detecting executables:
+Local policy defaults to Claude, Codex and Antigravity (target ID `gemini`) without detecting executables.
 
 ```sh
 mask selection-policy set --agent codex --dry-run --json
@@ -78,8 +78,8 @@ Disjoint agents/scopes are allowed. Public profile storage remains separate work
 
 ## Adapter facts and conflicting names
 
-`mask capabilities --json` exposes the built-in Claude/Codex/Gemini adapter contract:
-project/personal discovery paths, Antigravity skill discovery manifests (`.agents/skills.json`
+`mask capabilities --json` exposes the built-in Claude, Codex and Antigravity adapter contracts.
+It includes managed links, Antigravity skill discovery manifests (`.agents/skills.json`
 and `~/.gemini/config/skills.json` under `gemini`), native role paths (`.agents/agents/` and
 `~/.gemini/config/agents/` for Antigravity), startup configuration paths,
 reserved names, package hazards and recorded readiness evidence. macOS/Windows readiness evidence
@@ -88,6 +88,19 @@ behavior remains best-effort; no executable detection changes the agent set. The
 `workflow` entry (`readiness: workflow_readiness_v1`, `native_roles`,
 `staged_setup`, the entrypoints that share the verdict) is what an upstream
 startup preflight must require before accepting a workflow-ready result.
+
+Project Antigravity manifests use relative paths to verified package trees under
+`.mask/antigravity/v1/`. The CLI skips project paths that resolve outside the workspace
+or its repository. `mask repair --offline` can reconcile an earlier MASK-owned
+Antigravity manifest when the exact artifact is available locally. Personal Antigravity
+manifests keep their machine-store paths. [Antigravity customization discovery](https://antigravity.google/docs/customization-discovery#discovery-manifests) · [Antigravity CLI 1.5.2](https://antigravity.google/docs/changelog#v152)
+
+For project development, Antigravity discovery uses an approved, real package
+directory inside the checkout. If a development package is outside the checkout or
+is the checkout root itself, MASK skips Antigravity discovery and warns while
+keeping other selected hosts' development links. A selection targeting only
+Antigravity refuses such a development link. To serve the pinned package again, use
+`mask skill dev-link SOURCE/ID --project PATH --to-pinned`.
 
 A plan rejects different source coordinates named `alpha` when both require, for
 example, the same project's Codex `alpha` path. It reports both coordinates,

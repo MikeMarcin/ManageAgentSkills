@@ -1,6 +1,7 @@
 /.agents/skills/implement-rfc
 /.claude/skills/implement-rfc
 /.mask/generated/
+/.mask/antigravity/
 /.mask/bootstrap-retired/
 __pycache__/
 /artifacts/

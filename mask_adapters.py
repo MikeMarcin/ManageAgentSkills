@@ -36,6 +36,8 @@ class Adapter:
     skill_manifest_user: str = ''
     agent_manifest_project: str = ''
     agent_manifest_user: str = ''
+    project_skill_store: str = ''
+    executable: str = ''
 
     def path(self, scope):
         if scope not in ('project', 'user'):
@@ -71,17 +73,19 @@ class Adapter:
         role_info = dict(path=self.roles_path or None, suffix=self.role_suffix or None, kind='native_role')
         if self.user_roles_path and self.user_roles_path != self.roles_path:
             role_info['paths'] = dict(project=self.roles_path, user=self.user_roles_path)
+        project_discovery = (dict(project_skill_store=self.project_skill_store) if self.project_skill_store else {})
         return dict(id=self.id, paths={scope: self.path(scope) for scope in ('project', 'user')},
                     native_roles=role_info,
                     discovery_manifests=manifests or None,
                     startup_config={scope: self.config_path(scope) for scope in ('project', 'user')},
                     platforms=dict(self.platform_evidence),
-                    discovery='directory_symlink', reload=self.reload, gate=self.gate,
+                    discovery='manifest' if self.project_skill_store else 'directory_symlink', reload=self.reload, gate=self.gate,
                     host_load=self.host_load, host_gate_enforcement=self.host_gate_enforcement,
                     evidence=self.evidence,
                     reserved_names=list(self.reserved_names),
                     package_hazards=dict(components=list(self.hazardous_components), files=list(self.hazardous_files),
-                                         frontmatter=list(self.active_frontmatter), dynamic_syntax=list(self.dynamic_syntax)))
+                                         frontmatter=list(self.active_frontmatter), dynamic_syntax=list(self.dynamic_syntax)),
+                    **project_discovery)
 
 
 BUILTINS = (
@@ -102,7 +106,8 @@ BUILTINS = (
             platform_evidence=(('macos', 'best_effort_unverified'), ('windows', 'best_effort_unverified'), ('linux', 'best_effort_unverified')),
             evidence='docs/development/readiness-acceptance.md',
             roles_path='.agents/agents', user_roles_path='.gemini/config/agents', role_suffix='.md',
-            skill_manifest_project='.agents/skills.json', skill_manifest_user='.gemini/config/skills.json'),
+            skill_manifest_project='.agents/skills.json', skill_manifest_user='.gemini/config/skills.json',
+            project_skill_store='.mask/antigravity', executable='agy'),
 )
 BY_ID = MappingProxyType({adapter.id: adapter for adapter in BUILTINS})
 # Git and common plugin envelopes are refused regardless of the requested agent.

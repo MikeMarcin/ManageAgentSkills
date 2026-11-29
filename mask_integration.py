@@ -407,13 +407,10 @@ def host_hook(home, agent):
         ready = False
         message = 'MASK readiness could not finish. Inspect pending recovery before continuing.'
     if agent == 'gemini':
-        # Antigravity SessionStart output uses camelCase protojson injectSteps (warning-only).
-        if ready:
-            output = dict(injectSteps=[dict(systemMessage=dict(systemMessage=message))])
-        else:
-            note = message + " This hook is warning-only; strict prelaunch enforcement is 'mask launch'."
-            output = dict(injectSteps=[dict(errorMessage=dict(userMessage=message)), dict(systemMessage=dict(systemMessage=note))])
-        print(json.dumps(output))
+        # Antigravity marks a turn errored in headless mode if a hook injects errorMessage.
+        if not ready:
+            message += " This hook is warning-only; strict prelaunch enforcement is 'mask launch'."
+        print(json.dumps(dict(injectSteps=[dict(systemMessage=dict(systemMessage=message))])))
         return 0
     specific = dict(hookEventName='SessionStart', additionalContext=message)
     output = dict(hookSpecificOutput=specific)

@@ -570,7 +570,7 @@ def dispatch_impl(args, output, leaves):
     if args.command == 'launch':
         if args.agent not in ADAPTERS:
             core.fail('invocation.invalid', 'Choose a supported agent.', 2)
-        executable = shutil.which(args.agent)
+        executable = shutil.which(adapters.BY_ID[args.agent].executable or args.agent)
         if executable is None or os.name == 'nt' and Path(executable).suffix.lower() in ('.cmd', '.bat'):
             core.fail('host.unavailable', 'Configure a directly executable host on PATH before launch.', 4)
         ensure_args = argparse.Namespace(**vars(args))

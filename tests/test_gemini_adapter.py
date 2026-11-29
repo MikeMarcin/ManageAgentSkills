@@ -1,15 +1,15 @@
-"""Gemini adapter (Gemini CLI links/roles + Antigravity discovery manifests) acceptance tests (RFC-MASK-0028)."""
+"""Antigravity adapter discovery and host integration through the MASK CLI."""
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import unittest
 from pathlib import Path
 
 import mask_core as c
-import mask_fs as fs
 import mask_packages as packages
 import mask_store as store
 import mask_workflow as workflow
@@ -48,6 +48,8 @@ class GeminiAdapterTests(Fixture):
         self.assertEqual(gemini['discovery_manifests'], dict(
             skills=dict(project='.agents/skills.json', user='.gemini/config/skills.json'),
         ))
+        self.assertEqual(gemini['project_skill_store'], '.mask/antigravity')
+        self.assertEqual(gemini['discovery'], 'manifest')
         self.assertIn('.gemini', gemini['package_hazards']['components'])
         self.assertIn('mcp_config.json', gemini['package_hazards']['files'])
         self.assertIn('gemini-extension.json', gemini['package_hazards']['files'])
@@ -70,11 +72,19 @@ class GeminiAdapterTests(Fixture):
             '  - write_file\n'
             '  - run_command\n'
             '  - manage_task\n'
+            '  - grep_search\n'
             '---\n\n# rfc-implementer\n'
         ).encode('utf-8')
         self.assertEqual(workflow.native('gemini', 'rfc-implementer', valid_antigravity_role, 'implement-rfc'), {'model': 'pro'})
+        self.assertEqual(workflow.native('gemini', 'rfc-implementer', b'''---
+name: rfc-implementer
+description: 'It''s an Antigravity role'
+tools: [view_file, "grep_search"] # host tool names
+skills: []
+commandExecutionPolicy: off
+---
+'''), {})
 
-        # Rejects wrong name, active fields, empty lists, Gemini CLI-only fields, and Gemini CLI tool names.
         for bad_role in (
             b'---\nname: wrong\ndescription: "x"\nmodel: "pro"\n---\n',
             b'---\nname: rfc-implementer\nhooks: bad\n---\n',
@@ -82,21 +92,37 @@ class GeminiAdapterTests(Fixture):
             b'---\nname: rfc-implementer\ndescription: "x"\nmodel: "pro"\nmax_turns: 40\n---\n',
             b'---\nname: rfc-implementer\ndescription: "x"\nmodel: "pro"\ntools:\n  - run_shell_command\n---\n',
             b'---\nname: rfc-implementer\ndescription: "x"\nmodel: "pro"\ntools:\n  - replace\n---\n',
+            *(('---\n' + body + '\n---\n').encode() for body in (
+                'description: Missing name', 'name: rfc-implementer', 'name: rfc-implementer\ndescription: 123',
+                'name: rfc-implementer\ndescription: true', 'name: rfc-implementer\ndescription: ""',
+                *('name: rfc-implementer\ndescription: Role\n' + field for field in (
+                    'mainAgent: "true"', 'subagent: 1', 'tools: view_file', 'tools: [-1, view_file]',
+                    'tools: [,]', 'skills: skills/alpha', 'skills: [../alpha]', 'skills: [true]', 'model: 2',
+                    'model: unknown-tier', 'commandExecutionPolicy: true', 'commandExecutionPolicy: eager',
+                    'commandExecutionPolicy: auto', 'permissionMode: bypassPermissions', 'mcpServers: []', 'plugins: []',
+                )),
+            )),
         ):
             with self.assertRaises(c.MaskError) as caught:
                 workflow.native('gemini', 'rfc-implementer', bad_role, 'implement-rfc')
             self.assertEqual(caught.exception.code, 'workflow.role_invalid')
 
     def test_project_and_user_links_and_antigravity_manifests_lifecycle(self):
+        cache = self.project / '.mask/antigravity'
         preview = self.pub('install', 'alpha', '--project', self.project, '--dry-run', '--no-update')
+        self.assertFalse(cache.exists())
+        self.assertTrue(any(action['kind'] == 'artifact.materialize' for action in preview['actions']))
         self.pub('install', 'alpha', '--project', self.project, '--no-update', '--approve-plan', preview['data']['plan_hash'])
         link = self.project / '.gemini/skills/alpha'
         manifest_path = self.project / '.agents/skills.json'
         self.assertTrue(link.is_symlink())
         self.assertTrue(manifest_path.is_file())
         manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-        expected_parent = str(link.resolve().parent)
+        expected_parent = (cache / 'v1' / link.resolve().parent.parent.name / 'payload').relative_to(self.project).as_posix()
         self.assertEqual(manifest, dict(entries=[dict(path=expected_parent, include_only=['alpha'])]))
+        local_skill = self.project / expected_parent / 'alpha'
+        self.assertEqual(local_skill.resolve(), local_skill)
+        self.assertEqual((local_skill / 'SKILL.md').read_bytes(), (link / 'SKILL.md').read_bytes())
 
         # Adding beta updates the manifest deterministically.
         preview2 = self.pub('install', 'beta', '--project', self.project, '--dry-run', '--no-update')
@@ -121,6 +147,7 @@ class GeminiAdapterTests(Fixture):
         rem = self.pub('uninstall', 'alpha', 'beta', '--project', self.project, '--dry-run')
         self.pub('uninstall', 'alpha', 'beta', '--project', self.project, '--approve-plan', rem['data']['plan_hash'])
         self.assertFalse(manifest_path.exists())
+        self.assertTrue(local_skill.is_dir())  # Unreferenced cache artifacts are reusable.
 
         # User scope uses ~/.gemini/skills/<id> and ~/.gemini/config/skills.json.
         uprev = self.pub('install', 'alpha', '--user', '--dry-run', '--no-update')
@@ -151,31 +178,146 @@ class GeminiAdapterTests(Fixture):
         self.assertEqual(manifest_path.read_text(encoding='utf-8'), edited)
 
     def test_manifest_crash_recovers_by_complete_and_rollback(self):
-        for mode in ('complete', 'rollback'):
+        script = '''
+import os, sys
+sys.path.insert(0, sys.argv[1])
+import mask, mask_fs
+mask_fs.checkpoint = lambda label: os._exit(99) if label == sys.argv[2] else None
+raise SystemExit(mask.main(sys.argv[3:]))
+'''
+        for mode, checkpoint in (('complete', 'intent'), ('rollback', 'discovery_manifest')):
             with self.subTest(mode=mode):
                 root = self.base / ('crash-' + mode)
                 root.mkdir()
                 self.git(root, 'init', '-b', 'main')
-                self.declare_pinned(('alpha',), root=root, fetch=False)
-                self.call('source', 'fetch', '--locked', '--offline', '--project', root)
-                state = c.state(c.read_json(self.home / 'state.json', default=c.empty_state()))
-                config = c.config(c.read_json(self.home / 'config.json'))
-                planned = fs.plan(config, state, [root], register={str(root)}, operation='project.register', home=self.home)
-                pending = fs.make_pending(planned, self.home)
-                c.atomic_text(self.home / 'pending.json', c.text_json(pending), None)
-                # Write the manifest only (partial state) and recover.
-                dm = pending['discovery_manifests'][0]
-                target = Path(dm['root']) / dm['relative']
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(dm['after'], encoding='utf-8')
-                recovered = self.pub('recover', '--' + mode)
-                self.assertTrue(recovered['ok'], recovered)
+                self.pub('install', 'alpha', '--no-update', '--project', root)
+                active = root / '.agents/skills.json'
+                old = active.read_bytes()
+                before = set((root / '.mask/antigravity/v1').iterdir())
+                args = ['install', 'beta', '--no-update', '--project', str(root), '--json']
+                run = subprocess.run([sys.executable, '-B', '-c', script, str(ENTRY.parent), checkpoint, *args],
+                                     capture_output=True, text=True, cwd=root, env=self.environment())
+                self.assertEqual(run.returncode, 99, (run.stdout, run.stderr))
+                after = set((root / '.mask/antigravity/v1').iterdir())
+                beta_link = root / '.gemini/skills/beta'
                 if mode == 'complete':
-                    self.assertTrue((root / '.gemini/skills/alpha').is_symlink())
-                    self.assertTrue(target.is_file())
+                    self.assertEqual(after, before)
+                    self.assertEqual(active.read_bytes(), old)
+                    self.pub('recover', '--complete', '--dry-run')
+                    self.assertEqual(set((root / '.mask/antigravity/v1').iterdir()), before)
+                    self.pub('recover', '--complete')
+                    self.assertTrue(beta_link.is_symlink())
+                    manifest = json.loads(active.read_text())
+                    beta, = [entry for entry in manifest['entries'] if entry['include_only'] == ['beta']]
+                    self.assertTrue((root / beta['path'] / 'beta/SKILL.md').is_file())
                 else:
-                    self.assertFalse((root / '.gemini/skills/alpha').exists())
-                    self.assertFalse(target.exists())
+                    added, = after - before
+                    retained = added / 'payload/beta'
+                    self.assertTrue((retained / 'SKILL.md').is_file())
+                    self.assertNotEqual(active.read_bytes(), old)
+                    recovered = self.pub('recover', '--rollback')
+                    self.assertFalse(beta_link.exists())
+                    self.assertEqual(active.read_bytes(), old)
+                    self.assertTrue((retained / 'SKILL.md').is_file())
+                    self.assertEqual(recovered['data']['retained_project_artifacts'], [str(retained)])
+                self.assertFalse((self.home / 'pending.json').exists())
+
+    def test_repair_reconciles_owned_antigravity_manifest(self):
+        self.pub('install', 'alpha', '--no-update')
+        active = self.project / '.agents/skills.json'
+        expected = active.read_text()
+        local_store = self.project / '.mask/antigravity'
+        local_store.rename(self.base / 'retired-fixture-cache')
+        old = c.text_json(dict(entries=[dict(path=str((self.project / '.gemini/skills/alpha').resolve().parent),
+                                             include_only=['alpha'])]))
+        active.write_text(old, encoding='utf-8')
+        state_path = self.home / 'state.json'
+        state = json.loads(state_path.read_text())
+        owned = state['projects'][str(self.project)]['discovery_manifests']['.agents/skills.json']
+        owned['sha256'] = hashlib.sha256(old.encode()).hexdigest()
+        state_path.write_text(c.text_json(state), encoding='utf-8')
+        sentinels = [self.project / name for name in ('.gemini/settings.json', '.gemini/agents/legacy.md', '.agents/agents.json')]
+        for path in sentinels:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'legacy fixture\n')
+        before = self.snapshot()
+        self.pub('repair', '--offline', '--dry-run')
+        self.assertEqual(self.snapshot(), before)
+        self.pub('repair', '--offline')
+        self.assertEqual(active.read_text(), expected)
+        self.assertTrue(local_store.is_dir())
+        self.assertEqual([path.read_bytes() for path in sentinels], [b'legacy fixture\n'] * len(sentinels))
+
+    def test_project_discovery_tracks_pins_and_refuses_artifact_drift(self):
+        self.pub('install', 'alpha', '--no-update')
+        active = self.project / '.agents/skills.json'
+
+        def selected():
+            entry, = json.loads(active.read_text())['entries']
+            self.assertEqual(entry['include_only'], ['alpha'])
+            return self.project / entry['path'] / 'alpha/SKILL.md'
+
+        old = selected()
+        self.pub('pin', 'alpha')
+        updated = b'---\nname: alpha\ndescription: New exact version\n---\n\nUpdated.\n'
+        (self.source / 'skills/alpha/SKILL.md').write_bytes(updated)
+        self.publish('Update alpha')
+        self.pub('tap', 'fetch', TAP)
+        self.pub('upgrade', '--no-update')
+        self.assertEqual(selected(), old)
+        self.pub('unpin', 'alpha')
+        self.pub('upgrade', '--no-update')
+        current = selected()
+        self.assertNotEqual(current, old)
+        self.assertEqual(current.read_bytes(), updated)
+        self.assertTrue(old.is_file())
+        artifact = current.parents[2]
+        artifact.rename(self.base / 'moved-fixture-artifact')
+        self.assertEqual(self.pub('status', '--check', code=7)['error']['code'], 'state.drift')
+        self.pub('repair', '--offline')
+        self.assertEqual(current.read_bytes(), updated)
+        current.chmod(0o644)
+        current.write_bytes(b'tampered')
+        before = self.snapshot()
+        self.assertEqual(self.pub('repair', '--offline', code=4)['error']['code'], 'artifact.corrupt')
+        self.assertEqual(self.snapshot(), before)
+
+    def test_project_artifact_parent_link_never_writes_outside(self):
+        store_parent = self.project / '.mask'
+        store_parent.mkdir()
+        destination = self.base / 'outside'
+        destination.mkdir()
+        (destination / 'untouched').write_text('outside')
+        (store_parent / 'antigravity').symlink_to(destination, target_is_directory=True)
+        before = self.snapshot()
+        result = self.pub('install', 'alpha', '--no-update', code=4)
+        self.assertEqual(result['error']['code'], 'target.parent_link')
+        self.assertEqual(self.snapshot(), before)
+
+    def test_launch_invokes_agy_with_manifest_and_literal_args(self):
+        if os.name == 'nt':
+            self.skipTest('POSIX executable fixture')
+        self.declare_pinned(('alpha',), fetch=False)
+        path = self.base / 'bin'
+        path.mkdir()
+        agy = path / 'agy'
+        agy.write_text(f'#!{sys.executable}\nimport json, sys\nfrom pathlib import Path\n'
+                       "entry, = json.loads(Path('.agents/skills.json').read_text())['entries']\n"
+                       "assert (Path(entry['path']) / 'alpha/SKILL.md').is_file()\n"
+                       'print(json.dumps(sys.argv[1:]))\n')
+        agy.chmod(0o755)
+        args = [sys.executable, '-B', str(ENTRY), 'launch', '--agent', 'gemini', '--project', str(self.project),
+                '--json', '--', '-p', 'literal space']
+        env = self.environment({'PATH': str(path) + os.pathsep + os.environ['PATH']})
+        blocked = subprocess.run(args, cwd=self.project, env=env, capture_output=True, text=True)
+        self.assertEqual(blocked.returncode, 4, blocked.stdout)
+        self.assertEqual(json.loads(blocked.stdout)['error']['code'], 'integration.approval_required')
+        self.pub('integration', 'approve', '--project', self.project)
+        run = subprocess.run(args, cwd=self.project, env=env, capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, (run.stdout, run.stderr))
+        host = json.loads(run.stdout)['data']['host']
+        self.assertEqual(host['executable'], str(agy))
+        self.assertEqual(json.loads(host['stdout']), ['-p', 'literal space'])
 
     def test_gemini_static_role_writes_antigravity_paths(self):
         agy_role_bytes = (
@@ -189,6 +331,7 @@ class GeminiAdapterTests(Fixture):
             '  - read_file\n'
             '  - run_command\n'
             '  - manage_task\n'
+            '  - grep_search\n'
             '---\n\n# rfc-scout\n'
         ).encode('utf-8')
         agy_sha = hashlib.sha256(agy_role_bytes).hexdigest()
@@ -298,9 +441,10 @@ class GeminiAdapterTests(Fixture):
         self.declare_pinned(('alpha',), fetch=False)
         self.call('source', 'fetch', '--locked', '--offline', '--project', self.project)
         blocked = run_host_hook()
-        self.assertIn('injectSteps', blocked)
-        self.assertIn('errorMessage', blocked['injectSteps'][0])
-        self.assertIn('systemMessage', blocked['injectSteps'][1])
+        steps = blocked['injectSteps']
+        self.assertEqual([list(step) for step in steps], [['systemMessage']])
+        self.assertIn('MASK readiness is blocked', steps[0]['systemMessage']['systemMessage'])
+        self.assertNotIn('terminationBehavior', blocked)
         self.call('integration', 'approve', '--project', self.project)
         ready = run_host_hook()
         self.assertEqual(len(ready['injectSteps']), 1)
@@ -363,6 +507,9 @@ class GeminiAdapterTests(Fixture):
         ), indent=2) + '\n', encoding='utf-8', newline='\n')
         self.git(self.source, 'add', 'mask-source.json')
         self.publish('Map alpha to skills/alias-alpha beside neighbor')
+        authoring = self.project / 'local-authoring'
+        self.source.rename(authoring)
+        self.source = authoring
         self.call('tap', 'remove', TAP)
         self.authoring_init()
         self.pub('tap', 'fetch', TAP)
@@ -372,9 +519,31 @@ class GeminiAdapterTests(Fixture):
         self.call('source', 'dev-link', TAP + '/alpha', '--project', self.project, '--authoring-root', self.source)
 
         link = self.project / '.gemini/skills/alpha'
-        self.assertEqual(link.resolve(), alias_dir.resolve())
+        self.assertEqual(link.resolve(), authoring / 'skills/alias-alpha')
         manifest = json.loads((self.project / '.agents/skills.json').read_text(encoding='utf-8'))
-        self.assertEqual(manifest, dict(entries=[dict(path=str((self.source / 'skills').resolve()), include_only=['alias-alpha'])]))
+        self.assertEqual(manifest, dict(entries=[dict(path='local-authoring/skills', include_only=['alias-alpha'])]))
+
+    def test_external_dev_link_warns_for_all_and_refuses_antigravity_only(self):
+        self.call('tap', 'remove', TAP)
+        self.authoring_init()
+        self.pub('tap', 'fetch', TAP)
+        self.pub('install', 'alpha', '--project', self.project, '--no-update')
+        dev_args = ('skill', 'dev-link', TAP + '/alpha', '--project', self.project, '--authoring-root', self.source)
+        outcome = self.pub(*dev_args)
+        self.assertIn('target.discovery_outside_workspace', {warning['code'] for warning in outcome['warnings']})
+        rows = {row['agent']: row for row in outcome['data']['outcomes']}
+        self.assertEqual(rows['gemini']['discovery'], 'outside_workspace')
+        self.assertFalse(rows['gemini'].get('deployed', False))
+        self.assertTrue(rows['codex']['deployed'])
+        self.assertTrue(rows['claude']['deployed'])
+        self.assertFalse((self.project / '.agents/skills.json').exists())
+        status = self.pub('status', '--check')
+        self.assertEqual(next(row for row in status['data']['outcomes'] if row['agent'] == 'gemini')['discovery'], 'outside_workspace')
+        self.pub('skill', 'dev-link', TAP + '/alpha', '--project', self.project, '--to-pinned')
+        self.pub('project', 'set-targets', 'gemini', '--project', self.project)
+        before = self.snapshot()
+        self.assertEqual(self.pub(*dev_args, code=4)['error']['code'], 'target.discovery_outside_workspace')
+        self.assertEqual(self.snapshot(), before)
 
 
 class GeminiFleetUninstallTests(ProfileFixture):

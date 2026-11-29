@@ -29,9 +29,9 @@ def resume_pending(args, output, home):
     if 'setup' not in pending:
         c.fail('recovery.required', 'An interrupted operation needs advanced inspection with mask recover before repair can proceed.', 8)
     fs.recover(home, output, 'inspect')
-    with store.observational():
-        fs.check_current(pending, home)
     mode = 'complete' if pending['setup']['phase'] == 'staged' else 'rollback'
+    with store.observational():
+        fs.check_current(pending, home, side='after' if mode == 'complete' else 'before')
     digest = c.digest(dict(command='repair', recovery=raw, mode=mode))
     recovery = dict(mode=mode, root=pending['setup']['root'], skill=pending['setup']['skill'], plan_hash=digest)
     output['data'].update(recovery=recovery, plan_hash=digest)

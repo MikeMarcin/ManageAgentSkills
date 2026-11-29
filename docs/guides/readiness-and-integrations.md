@@ -78,12 +78,22 @@ Run an explicit repair when setup needs review.
 
 ```sh
 mask launch --agent codex
+mask launch --agent gemini -- -p "Summarize this checkout"
 mask integration disable --project /path/to/project --git
 mask integration revoke --project /path/to/project
 ```
 
 Launch uses the same readiness service before starting the selected host. Host
 settings and hooks are ownership checked; unrelated settings are preserved.
+`mask launch --agent gemini` starts Antigravity CLI (`agy`). Antigravity's generated
+`SessionStart` hook reports blocked readiness as context and continues the session,
+including in headless mode. [Antigravity CLI](https://antigravity.google/docs/getting-started?tab=cli) · [SessionStart hooks](https://antigravity.google/docs/hooks#sessionstart)
+
+MASK accepts passive Antigravity roles with a single-line name and description, boolean
+`mainAgent` and `subagent` flags, documented model tiers, and string lists of supported
+tools and contained skill paths. Roles can disable command execution or use the
+host sandbox. [Antigravity custom subagents](https://antigravity.google/docs/subagents#frontmatter-configuration-yaml)
+
 `status --check --workflow-profile SKILL=PROFILE` supports observational requirement
 profiles for workflow helpers. A selected profile cannot suppress core deployment
 or source/tracker failures. The canonical AgentSkills preflight negotiates this

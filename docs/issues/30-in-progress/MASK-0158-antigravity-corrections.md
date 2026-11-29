@@ -6,6 +6,7 @@ status: "In Progress"
 rfcs: ["RFC-MASK-0028"]
 depends_on: ["MASK-0157"]
 priority: "P1"
+metadata: {"milestone_plan":{"id":"mask-antigravity-corrections","path":"docs/rfcs/plans/mask-antigravity-corrections/milestone-plan.json"}}
 ---
 
 # MASK-0158: Correct Antigravity project discovery and host integration

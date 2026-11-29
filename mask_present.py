@@ -152,6 +152,7 @@ def actions(output):
 
 
 ACTION_NOUNS = {'link.create': ('link', 'created'), 'link.remove': ('link', 'removed'), 'link.replace': ('link', 'replaced'),
+                'artifact.materialize': ('project skill artifact', 'prepared'),
                 'discovery_manifest.write': ('manifest', 'written'), 'discovery_manifest.remove': ('manifest', 'removed'),
                 'native_role.write': ('role file', 'written'), 'retired_file.remove': ('retired file', 'removed')}
 QUIET_ACTIONS = ('state.record', 'declaration.write', 'declaration.create', 'lock.write', 'native_role_lock.write')  # Bookkeeping, not news.
