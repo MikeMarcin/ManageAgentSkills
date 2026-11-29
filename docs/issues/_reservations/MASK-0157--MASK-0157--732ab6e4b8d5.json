@@ -1,0 +1,10 @@
+{
+  "schema": "implement-rfc.reservation.v1",
+  "ids": [
+    "MASK-0157"
+  ],
+  "reserve_for": "gemini-adapter",
+  "purpose": "",
+  "created": "2026-11-29T05:41:27.463220+00:00",
+  "base": "2861d6b94ff99b0b34d45f79368833aa8131712c"
+}
