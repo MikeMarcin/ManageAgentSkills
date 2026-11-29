@@ -2,7 +2,7 @@
 schema: "implement-rfc.card.v1"
 id: "MASK-0158"
 title: "Correct Antigravity project discovery and host integration"
-status: "Ready"
+status: "In Progress"
 rfcs: ["RFC-MASK-0028"]
 depends_on: ["MASK-0157"]
 priority: "P1"
