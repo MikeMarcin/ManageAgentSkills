@@ -13,6 +13,7 @@ import mask_fs as fs
 import mask_packages as packages
 import mask_workflow as workflow
 from tests.support import ENTRY, Fixture, TAP
+from tests.test_profiles import ProfileFixture
 
 
 class GeminiAdapterTests(Fixture):
@@ -213,6 +214,77 @@ class GeminiAdapterTests(Fixture):
         self.assertEqual(len(updated['hooks']['SessionStart']), 2)
         self.call('integration', 'disable', '--agent', 'gemini', '--project', self.project)
         self.assertEqual(json.loads(settings.read_text(encoding='utf-8')), original)
+
+
+class GeminiFleetUninstallTests(ProfileFixture):
+    def test_user_uninstall_with_fleet_profile_leaves_gemini_untouched(self):
+        gamma = self.source / 'skills/gamma'
+        gamma.mkdir()
+        (gamma / 'SKILL.md').write_text('---\nname: gamma\ndescription: Gamma fleet skill.\n---\n\nGamma fleet skill.\n', encoding='utf-8', newline='\n')
+        self.publish()
+        self.call('tap', 'fetch', TAP)
+        self.install_user('beta')
+        self.install_user('gamma')
+        self.call('user', 'set-targets', '--inherit')
+        profile = self.export()
+
+        home, personal, env = self.other_machine()
+        env.update(HOME=str(personal), USERPROFILE=str(personal))
+        self.approve(env=env)
+        # Simulate a pre-Gemini deployment (only claude and codex links deployed).
+        self.call('selection-policy', 'set', '--agent', 'claude', '--agent', 'codex', env=env)
+        self.install_user('alpha', '--agent', 'claude', '--agent', 'codex', env=env)
+        self.install_user('beta', '--agent', 'claude', '--agent', 'codex', env=env)
+        controller = 'a' * 32
+        fleet_name = 'fleet-' + controller
+        self.call('profile', 'subscribe', profile, '--user', '--name', 'shared', env=env)
+        for name in ('alpha', 'beta', 'gamma'):
+            self.assertTrue((personal / '.agents/skills' / name).is_symlink(), name)
+            self.assertTrue((personal / '.claude/skills' / name).is_symlink(), name)
+            self.assertFalse((personal / '.gemini/skills' / name).exists(), name)
+        self.assertFalse((personal / '.gemini/config/skills.json').exists())
+
+        # Mark the subscribed profile as a user fleet profile and drop the policy file to model
+        # upgrading to a Gemini-capable MASK where gemini is newly available by default.
+        state_path = home / 'state.json'
+        state = json.loads(state_path.read_text(encoding='utf-8'))
+        receipt = state['user']['profiles'].pop('shared')
+        receipt['fleet_controller'] = controller
+        state['user']['profiles'][fleet_name] = receipt
+        state_path.write_text(c.text_json(state), encoding='utf-8')
+        (home / 'selection-policy.json').unlink()
+
+        # First verify --dry-run with no ~/.gemini/config/skills.json leaves Gemini untouched.
+        gemini_manifest = personal / '.gemini/config/skills.json'
+        self.assertFalse(gemini_manifest.exists())
+        preview = self.call('uninstall', 'alpha', 'beta', '--user', '--dry-run', env=env)
+        self.assertTrue(preview['ok'])
+        link_creates = [a for a in preview['actions'] if a['kind'] == 'link.create']
+        manifest_actions = [a for a in preview['actions'] if a['kind'].startswith('discovery_manifest.')]
+        link_removes = {(a['target'], a['skill']) for a in preview['actions'] if a['kind'] == 'link.remove'}
+        self.assertEqual(link_creates, [], preview['actions'])
+        self.assertEqual(manifest_actions, [], preview['actions'])
+        self.assertEqual(link_removes, {('claude', 'alpha'), ('codex', 'alpha')})
+
+        # A pre-existing unmanaged Gemini discovery manifest must also stay untouched on apply.
+        gemini_manifest.parent.mkdir(parents=True, exist_ok=True)
+        custom_manifest = '{"entries": [{"path": "/custom/skills"}]}\n'
+        gemini_manifest.write_text(custom_manifest, encoding='utf-8')
+
+        applied = self.call('uninstall', 'alpha', 'beta', '--user', env=env)
+        self.assertTrue(applied['ok'])
+        self.assertEqual(self.document(home / 'user.json')['skills'], [])
+        self.assertFalse((personal / '.agents/skills/alpha').exists())
+        self.assertFalse((personal / '.claude/skills/alpha').exists())
+        for name in ('beta', 'gamma'):
+            self.assertTrue((personal / '.agents/skills' / name).is_symlink(), name)
+            self.assertTrue((personal / '.claude/skills' / name).is_symlink(), name)
+            self.assertFalse((personal / '.gemini/skills' / name).exists(), name)
+        self.assertFalse((personal / '.gemini/skills').exists())
+        self.assertEqual(gemini_manifest.read_text(encoding='utf-8'), custom_manifest)
+        after_state = self.document(state_path)['user']
+        self.assertEqual({link['target'] for link in after_state['links'].values()}, {'claude', 'codex'})
+        self.assertNotIn('discovery_manifests', after_state)
 
 
 if __name__ == '__main__':

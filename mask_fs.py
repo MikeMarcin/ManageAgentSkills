@@ -169,6 +169,9 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
                         actions.append(dict(kind=role + '.write', status='planned', path=str(c.declaration_path(root, scope, home) if role == 'declaration' else resolve.lock_path(root, scope, home))))
             if register_only:
                 expected = old_links
+            elif operation == 'remove':
+                # Uninstalling withdraws requested contributions without reconciling retained skills onto newly available adapters.
+                expected = {relative: link for relative, link in expected.items() if relative in old_links}
             next_record['links'] = {}
             leaves = []
             for relative in sorted(set(old_links) | set(expected)):

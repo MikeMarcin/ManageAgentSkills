@@ -103,7 +103,7 @@ def execute(args, output, home, config, roots, before, candidate, prepare, *, de
             c.fail('plan.stale', 'The task changed during preparation; no consumer changes were applied.', 4)
         progress.phase('Applying skill links and version locks')
         fs.execute(planned, home, output)
-        operation = 'ensure'  # After activation, every task uses the pinned readiness service.
+        operation = 'remove' if planned['intent']['operation'] == 'remove' else 'ensure'  # After activation, every task uses the pinned readiness service.
         def replan(staged=None):
             state = c.state(c.read_json(home / 'state.json', 'state', default=c.empty_state()))
             return fs.plan(config, state, roots, home=home, operation=operation,
