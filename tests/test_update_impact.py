@@ -79,7 +79,7 @@ class UpdateImpactTests(PublicFixture):
         result = self.call('update', 'report')['data']['impact']
         self.assertEqual(result['comparisons'][0]['kind'], 'metadata')
         row = result['deployments'][0]
-        self.assertEqual(row['before_agents'], ['claude', 'codex'])
+        self.assertEqual(row['before_agents'], ['claude', 'codex', 'gemini'])
         self.assertEqual(row['after_agents'], ['codex'])
         self.assertTrue(row['targets_changed'])
         self.assertTrue((self.project / '.claude/skills/alpha').is_symlink())

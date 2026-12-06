@@ -20,7 +20,7 @@ def contribution(origin, *, source='vendor', repository='https://example.invalid
 
 def evaluate(rows, metadata=None):
     return selection.evaluate(rows, metadata if metadata is not None else {'vendor/alpha': None, 'other/alpha': None},
-                              facts=dict(platform='linux', architecture='x86_64'), enabled_agents=['claude', 'codex'],
+                              facts=dict(platform='linux', architecture='x86_64'), enabled_agents=sorted(c.ADAPTERS),
                               scope='project', root='/fixture', identity=dict(device=1, inode=2))
 
 

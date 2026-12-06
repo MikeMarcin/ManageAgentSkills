@@ -13,9 +13,9 @@ The public API is the CLI, not these internal files. This page describes the cur
 - The registry holds `generation`, `projects` keyed by canonical root, `user` (the personal-scope record or null) and `launchers` (owned launcher path to program root, interpreter and content digest; not a command list loaded from a project).
 - A current consumer record has `mode` `pinned` or `dev-link`, `root`, `root_identity`, `last_manifest` (its v2 declaration, `project-v2.schema.json`) with `last_manifest_digest`, `last_lock` (`lock-v1.schema.json`), `last_source_revision` null and optional `native_roles` (owned role files with their SHA-256).
 - `links` maps each agent-relative path to `skill`, `target`, the exact owned `link_text` and `resolution`, the lock row it deploys. The link text names `MASK_HOME/store/v1/<payload hex>/payload/<id>`; on native Windows it is the extended `\\?\` spelling that readlink returns.
-- A `dev-link` record adds `dev_links` and a per-link `dev` binding (source, ID, authoring root and identity, package path). Only an explicit `skill dev-link` produces a link text into an authoring checkout.
+- A `dev-link` record adds `dev_links` and a per-link `dev` binding (source, ID, authoring root and its directory identity, package path). New and re-linked bindings record the durable identity described below; older bindings hold the device number and inode. Only an explicit `skill dev-link` produces a link text into an authoring checkout.
 
-The root identity is an available-platform consistency check, not a globally stable UUID or proof of ownership; never infer that a replacement directory is owned because it occupies the same path. Validate each registry key against its canonical root and recompute each relative link path from its agent and skill; the on-disk link's raw value must still agree before unlink. Desired links derive from the live declaration and lock, not the cached `last_manifest`. A true no-op does not increment `generation` or rewrite cached fields, and read-only inspections write nothing.
+Root identity is an available-platform consistency check. A replacement directory occupying the same path needs separate authorization. Validate each registry key against its canonical root and recompute each relative link path from its agent and skill; the on-disk link's raw value must still agree before unlink. Desired links derive from the live declaration and lock, not the cached `last_manifest`. A true no-op does not increment `generation` or rewrite cached fields, and read-only inspections write nothing.
 
 ## Caches and store
 
@@ -62,38 +62,49 @@ An exception-injection test does not establish operating-system power-loss durab
 
 ## Device-number changes after restart
 
-Registration and integration approvals use the canonical directory path plus
-its device and inode. Ordinary commands still refuse changed identity. When a
-volume's device number changes while the directory inode stays the same, use
-one explicit reviewed recovery step for each affected scope:
+A registered macOS scope records its canonical path and inode with the
+containing volume UUID when available. The observation takes both `fstat` and
+`fgetattrlist` from one open directory descriptor. The volume UUID comes from
+the directory's own mount, including on the Data side of a firmlink. Device
+numbers remain in the record for diagnosis, legacy continuity and reviewed
+fallback. Legacy records use the exact canonical path, device and inode.
 
-```sh
-mask register --project /path/to/project --rebind --dry-run --json
-mask register --project /path/to/project --rebind --approve-plan sha256:HASH_FROM_PREVIEW
-mask register --user --rebind --dry-run --json
-mask register --user --rebind --approve-plan sha256:HASH_FROM_PREVIEW
-mask repair --all
-```
+The live observation must satisfy the registration and each applicable fleet
+binding independently. A registration mismatch reports `project.identity_changed`
+or `user.identity_changed`. A grant mismatch after registration succeeds reports
+`fleet.scope_changed`. Root-bound readiness approvals, installed integrations
+and compatibility overrides apply the same comparison. A separately approved
+Git common directory has its own path and observation. Tap caches retain their
+existing identity check. Development-link provenance compares its authoring root
+with the same rule (MASK-0155). A binding that `skill dev-link` or `unregister`
+replaces is checked with the reviewed rebind rule instead, in planning and in
+recovery: the inode and package path must match and a known volume UUID must not
+conflict.
 
-A terminal can instead run `mask register --rebind` and answer its default-no
-question. The step ends after rebinding; it runs no setup and changes no links,
-declarations, locks or approval flags. It updates the selected registration and
-existing project approval `identity`/`common_identity`, matching installed
-integration identities and compatibility override identities. Existing
-repository-wide clone-boundary grants are separate: explicitly reapprove their
-boundary with `mask integration approve --repository ID --under ROOT` if needed.
+Ordinary task plans preserve the exact registered binding. A no-op preserves
+the generation and control bytes. The device's public authority descriptor
+excludes local physical evidence. An independently authorized new fleet alias
+observes its directory even when its registration predates UUID support.
 
-A replacement inode, changed Git common directory, linked parent, conflicting
-leaf or changed owned link refuses. Review hashes bind exact before/after
-controls; changed approvals refuse `plan.stale`. Inode reuse cannot establish
-physical continuity, so rebind requires the operator's reviewed decision rather
-than automatically trusting equal inodes on different devices. Missing scopes
-can be deliberately abandoned through the existing `unregister --keep-links`
-path, which leaves all content in place.
+Reviewed rebind checks the canonical path, inode and any recorded UUID before
+deriving a control transition. During UUID unavailability, the explicit fallback
+stores the reviewed device number plus `device_fallback: true` and retains the
+UUID. A readable UUID always takes precedence. A cloned volume duplicating
+both UUID and inode cannot be distinguished through this evidence. Active grants
+with a matching canonical root and scope migrate in the same transaction. The
+public descriptor, epoch, aliases, source permissions and revocation remain
+stable. See the [operator procedure](../guides/recovery.md#device-number-changes-after-restart).
 
-The `directory.rebind` journal records only fixed machine controls and the
-selected canonical root. Interrupted publication is inspected and completed or
-rolled back with `mask recover`; changed controls or replacement identities
-refuse recovery. No package scripts are replayed. Keep the same program revision
-until the pending operation is resolved. After rebind, ordinary unregister can
-remove only unchanged owned leaf links under its existing checks.
+The `directory.rebind` v3 journal binds directory observations, the matching
+approved repository when applicable, and exact before/after bytes for the
+fixed local controls. Repository boundaries use their own observations.
+Recovery derives the permitted transition from the journal evidence, then
+checks the live evidence separately before restoring either side. If the
+journal changes a repository approval, recovery also requires the reviewed
+origin. Otherwise, origin changes leave the reviewed control snapshots eligible
+for replay. A previously known UUID can return during fallback recovery if the
+canonical path, device number and inode still match. The reader preserves the
+original boundary selection for v2 journals and the original legacy transition
+for v1 journals, including those created before fleet alias migration. Ordinary
+pinned journals preserve each binding with their existing workspace and
+ownership guards.

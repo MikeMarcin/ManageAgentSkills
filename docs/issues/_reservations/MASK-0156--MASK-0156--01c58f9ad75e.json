@@ -1,0 +1,10 @@
+{
+  "schema": "implement-rfc.reservation.v1",
+  "ids": [
+    "MASK-0156"
+  ],
+  "reserve_for": "oneof-schema-widening-20261127",
+  "purpose": "",
+  "created": "2026-11-27T23:20:15.412267+00:00",
+  "base": "7f9b815f0a49fe24507535453f4bc1b4480becfa"
+}

@@ -91,38 +91,89 @@ data, and reports what remains. Cleanup never deletes arbitrary consumer directo
 
 ## Device-number changes after restart
 
-Registration and integration approvals use the canonical directory path plus
-its device and inode. Ordinary commands still refuse changed identity. When a
-volume's device number changes while the directory inode stays the same, use
-one explicit reviewed recovery step for each affected scope:
+On macOS, an unchanged canonical directory path, inode and APFS volume UUID
+keep a registered scope usable when a restart changes its device number.
+Run `mask status --check` for the scope to confirm readiness. Ordinary use keeps
+the recorded identity and registration generation. Registrations and fleet
+grants created by older versions require the original device number until you
+review their migration. You can record the available UUID before a restart.
+
+Preview and approve one scope at a time on the device:
 
 ```sh
 mask register --project /path/to/project --rebind --dry-run --json
 mask register --project /path/to/project --rebind --approve-plan sha256:HASH_FROM_PREVIEW
 mask register --user --rebind --dry-run --json
 mask register --user --rebind --approve-plan sha256:HASH_FROM_PREVIEW
-mask repair --all
 ```
 
-A terminal can instead run `mask register --rebind` and answer its default-no
-question. The step ends after rebinding; it runs no setup and changes no links,
-declarations, locks or approval flags. It updates the selected registration and
-existing project approval `identity`/`common_identity`, matching installed
-integration identities and compatibility override identities. Existing
-repository-wide clone-boundary grants are separate: explicitly reapprove their
-boundary with `mask integration approve --repository ID --under ROOT` if needed.
+Check `data.observations` for the observed inode, device number and volume UUID
+of the root, any approved Git common directory and any matching repository
+approval boundary. A null UUID indicates unavailable volume evidence. Check
+`data.files` for affected controls, `data.fleet_scopes` for affected aliases
+and `data.repository_boundaries` for repository approvals whose directory
+identity will change. Both approval lists show before and after identities.
+In a terminal, `mask register --rebind` offers the same review with a default of
+no. Take a fresh preview after applying the previous scope because registrations
+and aliases share control files.
 
-A replacement inode, changed Git common directory, linked parent, conflicting
-leaf or changed owned link refuses. Review hashes bind exact before/after
-controls; changed approvals refuse `plan.stale`. Inode reuse cannot establish
-physical continuity, so rebind requires the operator's reviewed decision rather
-than automatically trusting equal inodes on different devices. Missing scopes
-can be deliberately abandoned through the existing `unregister --keep-links`
-path, which leaves all content in place.
+For a Git worktree, rebind includes existing repository approvals for its
+`origin` when their boundary contains the checkout. MASK observes each boundary
+at its own path. Updating that approval can also restore readiness authority
+for other checkouts of the same repository under the same boundary.
 
-The `directory.rebind` journal records only fixed machine controls and the
-selected canonical root. Interrupted publication is inspected and completed or
-rolled back with `mask recover`; changed controls or replacement identities
-refuse recovery. No package scripts are replayed. Keep the same program revision
-until the pending operation is resolved. After rebind, ordinary unregister can
-remove only unchanged owned leaf links under its existing checks.
+If a known UUID is temporarily unavailable, automatic continuity pauses unless
+you have already approved fallback for the current device number. After
+confirming the directory yourself, review rebind to authorize a device-and-inode
+fallback. The known UUID remains recorded and governs as soon as it is readable.
+A further device-number change with the UUID still unavailable requires a
+fresh review. A changed canonical path, inode or known UUID refuses rebind,
+including when a replacement was registered separately. Review new fleet
+authorization if you intend to grant access to a replacement scope.
+
+If an earlier rebind recovered the local registration and the controller still
+reports `fleet.scope_changed`, review the same scope again on the device. The
+plan can migrate matching stale aliases under the current epoch and enrollment.
+Afterward, run `mask status --check` on the device and preview the fleet upgrade
+again on the controller. Rebind updates identity controls only.
+
+If rebind stops partway through, use `mask recover --inspect` followed by
+`mask recover --complete` or `mask recover --rollback`. Recovery verifies the
+reviewed directory evidence and control snapshots. If the known UUID becomes
+readable during fallback recovery, the reviewed canonical path, device number
+and inode must still match. Recovery refuses a different UUID or a UUID with
+no prior evidence and preserves the pending operation. Missing scopes can be
+explicitly retired with `unregister --keep-links`, which abandons MASK's ownership
+while preserving the existing content. See the
+[native qualification results](../development/readiness-acceptance.md#durable-macos-directory-identity).
+
+### Development links
+
+A development link records its authoring checkout's directory identity. Links
+created or re-linked by this version record the volume UUID on macOS and keep
+working when a restart changes the device number. A link from an older version
+holds only the device number and inode. After a renumbering, `mask status
+--check` and other commands for that scope refuse it with
+`source.identity_mismatch`. The error names the coordinate and the recorded and
+observed identity and package path. `rebindable` is true when the directory
+matches except for its device number or unavailable volume evidence.
+
+Review one of two exits. Return the skill to its pinned payload:
+
+```sh
+mask skill dev-link SOURCE/ID --project /path/to/project --to-pinned --dry-run --json
+mask skill dev-link SOURCE/ID --project /path/to/project --to-pinned --approve-plan sha256:HASH_FROM_PREVIEW
+```
+
+Or re-link it to the same approved authoring checkout, which records the
+durable identity:
+
+```sh
+mask skill dev-link SOURCE/ID --project /path/to/project --authoring-root /path/to/checkout --dry-run --json
+mask skill dev-link SOURCE/ID --project /path/to/project --authoring-root /path/to/checkout --approve-plan sha256:HASH_FROM_PREVIEW
+```
+
+Both check the binding they replace with the rebind rule above: the canonical
+path, inode and package path must match, and a known volume UUID must not
+conflict. A replaced checkout refuses both. Recovery of an interrupted operation
+and `unregister`, which retires a scope's links, apply the same rule.

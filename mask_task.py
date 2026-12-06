@@ -45,7 +45,7 @@ def consumer(args, state, home, *, creating):
         return root, 'user', str(root), record
     requested = getattr(args, 'project', None)
     if requested is not None:
-        root = c.project_root(requested)
+        root = c.project_root(requested, registered=state['projects'])
     else:
         try:
             root = c.project_root()
@@ -53,8 +53,8 @@ def consumer(args, state, home, *, creating):
             if error.code != 'manifest.missing' or not creating:
                 raise
             root = c.project_root(initializing=True)
-    for known in state['projects']:
-        if Path(known).is_dir() and os.path.samefile(root, known):
+    for known in state['projects'] if str(root) not in state['projects'] else ():
+        if root.is_dir() and Path(known).is_dir() and os.path.samefile(root, known):
             root = Path(known)
             break
     return root, 'project', str(root), state['projects'].get(str(root))
@@ -208,6 +208,8 @@ def mutate(args, output, home):
     root, scope, key, record = consumer(args, state, home, creating=installing)
     if not installing and record is None:
         c.fail(scope + '.not_registered', 'Nothing is deployed for this scope, so there is nothing to remove.', 4, root=key)
+    if record:
+        c.registered_root(root, record, scope)
     path = c.declaration_path(root, scope, home)
     text = c.read_text(path, 'manifest', missing=True)
     created = text is None

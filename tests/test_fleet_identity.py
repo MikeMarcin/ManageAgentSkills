@@ -14,6 +14,8 @@ from tests.public_support import ENTRY
 
 
 class FleetFixture(unittest.TestCase):
+    entrypoint = ENTRY
+
     def setUp(self):
         self.signing_tool = shutil.which('ssh-keygen.exe' if os.name == 'nt' else 'ssh-keygen')
         if self.signing_tool is None:
@@ -33,7 +35,7 @@ class FleetFixture(unittest.TestCase):
         return path
 
     def cli(self, home, *args, code=0, env=None):
-        run = subprocess.run([sys.executable, '-B', str(ENTRY), '--home', str(home),
+        run = subprocess.run([sys.executable, '-B', str(self.entrypoint), '--home', str(home),
                               *map(str, args), '--json'], capture_output=True, encoding='utf-8',
                              stdin=subprocess.DEVNULL, timeout=40, env=env)
         self.assertEqual(run.returncode, code, run.stdout + run.stderr)

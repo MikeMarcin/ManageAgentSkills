@@ -24,7 +24,8 @@
                       "items": {
                         "enum": [
                           "claude",
-                          "codex"
+                          "codex",
+                          "gemini"
                         ]
                       },
                       "minItems": 1,

@@ -1,0 +1,10 @@
+{
+  "schema": "implement-rfc.reservation.v1",
+  "ids": [
+    "MASK-0154"
+  ],
+  "reserve_for": "durable-macos-directory-identity",
+  "purpose": "",
+  "created": "2026-11-25T07:01:21.690145+00:00",
+  "base": "a06952a3f114cbeb1b368f732ba57086d2e6a70d"
+}

@@ -98,7 +98,8 @@ def intent_shape(intent):
         invalid('Unsupported RPC action.')
     payload = intent['payload']
     optional = {'prepare': ('acquire', 'artifacts', 'profile'), 'apply': ('profile',), 'inspect': ('rollout',),
-                'upgrade-apply': ('profile', 'desired')}.get(action, ())
+                'upgrade-inspect': ('candidate', 'observed', 'profile'),
+                'upgrade-apply': ('profile', 'desired', 'task')}.get(action, ())
     c.fields(payload, PAYLOADS[action], optional, family='rpc')
     if action == 'prepare' and payload.get('acquire', 'exact') not in ('cached', 'exact'):
         invalid('Unsupported exact artifact acquisition policy.')
@@ -335,7 +336,8 @@ def finish_receipt(home, intent, policy):
             pending_guard(home)
         if marker.get('scope') not in policy['scopes']:
             c.fail('fleet.scope_denied', 'The recorded operation scope is no longer authorized.', 4)
-        fs.check_current(pending, home)
+        if fs.check_current(pending, home):
+            pending_guard(home)
         root, = map(Path, pending['selected'])
         after = c.consumer_records(pending['after_state'])[str(root)]
         retained = {root / rel: dict(type='symlink', link_text=link['link_text']) for rel, link in after['links'].items()}
@@ -345,7 +347,8 @@ def finish_receipt(home, intent, policy):
             c.parents_safe(root, path)
         if (c.read_text(home / 'state.json', 'state', missing=True) != pending['after_state_text'] or
                 any(fs.link_value(path) != expected for path, expected in (retained | removed).items()) or
-                any(workflow.current_text(entry) != entry['after'] for entry in pending.get('native_roles', []))):
+                any(workflow.current_text(entry) != entry['after'] for entry in pending.get('native_roles', [])) or
+                any(c.read_text(Path(entry['root']) / entry['relative'], missing=True) != entry['after'] for entry in pending.get('discovery_manifests', []))):
             pending_guard(home)
         fs.check_final_controls(pending, home, 'after')
         restore_journal(home, pending, 'after')
@@ -399,7 +402,7 @@ def plan_scope(home, state, config, root, intent, subscriptions):
     return planned
 
 
-def commit_plan(home, intent, record, planned):
+def commit_plan(home, intent, record, planned, *, output=None):
     """Commit a verified projection in the ordinary filesystem journal."""
     fs.ensure_applicable(planned, intent['payload']['plan'])
     pending = fs.make_pending(planned, home)
@@ -416,7 +419,8 @@ def commit_plan(home, intent, record, planned):
         result['observed_at'] = int(time.time())
     committed = dict(record, status='applied_verified', result=result)
     pending['fleet'] = dict(before=record, after=committed)
-    output = dict(data={}, actions=planned['actions'])
+    if output is None:
+        output = dict(data={}, actions=planned['actions'])
     fs.execute(planned, home, output, pending=pending)
     return committed
 
@@ -576,7 +580,7 @@ def perform(home, intent, device, policy):
         return dict(device=fleet.public(device), authority=fleet.public_authority(policy), generation=state_at(home)['generation'],
                     adapters=selection.read_policy(home)[0]['enabled_agents'], max_frame=MAX_FRAME,
                     max_transfer=artifacts.MAX_TRANSFER, signing_provider='openssh-sshsig-ed25519',
-                    maintenance=1, tap_management=1)
+                    maintenance=1, upgrade_setup=1, tap_management=1)
     if action in fleet.TAP_ACTIONS:
         import mask_fleet_taps
         return mask_fleet_taps.perform(home, intent, device, policy)

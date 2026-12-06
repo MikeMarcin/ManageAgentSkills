@@ -49,15 +49,13 @@ def validate_record(root, record):
         if not isinstance(record[key], str) or not Path(record[key]).is_absolute() or any(ch in record[key] for ch in '\0\r\n'):
             c.fail('integration.invalid', 'Invalid integration path.')
     for key in ('identity', 'common_identity'):
-        c.fields(record[key], ('device', 'inode'), family='integration')
-        if any(type(value) is not int for value in record[key].values()):
-            c.fail('integration.invalid', 'Invalid integration identity.')
+        c.validate_directory_identity(record[key], 'integration')
 
 
 def check_record(record):
     root, common = Path(record['root']), Path(record['common'])
     for path, expected in ((root, record['identity']), (common, record['common_identity'])):
-        if not path.is_dir() or path.resolve() != path or c.identity(path) != expected:
+        if not c.directory_matches(path, expected):
             c.fail('integration.drift', 'Integration root identity changed.', 4)
     if record['mode'] in adapters.BY_ID:
         return
@@ -102,6 +100,10 @@ def host_settings(record):
     c.parents_safe(Path(record['root']), path)
     raw = c.read_text(path, 'integration', missing=True)
     value = c.parse_json(raw, 'integration') if raw is not None else {}
+    if record['mode'] == 'gemini':
+        if not isinstance(value, dict):
+            c.fail('integration.invalid', 'Invalid Antigravity hooks.json configuration.', 4)
+        return raw, value
     if not isinstance(value, dict) or not isinstance(value.get('hooks', {}), dict) or not isinstance(value.get('hooks', {}).get('SessionStart', []), list):
         c.fail('integration.invalid', 'Invalid host SessionStart configuration.', 4)
     return raw, value
@@ -111,6 +113,10 @@ def entries(record):
     if record['mode'] in adapters.BY_ID:
         command = shlex.join([record['interpreter'], str(Path(record['program']) / 'mask_integration.py'),
                               'host-hook', record['home'], record['mode']])
+        if record['mode'] == 'gemini':
+            # Antigravity hooks.json maps named hook specs; SessionStart takes a flat list of handlers with timeout in seconds.
+            spec = dict(SessionStart=[dict(type='command', command=command, timeout=45)])
+            return [dict(role='host-hook', name='mask-readiness', value=[spec])]
         group = dict(matcher='startup|resume|clear|compact', hooks=[dict(type='command', command=command, timeout=45)])
         return [dict(role='host-hook', name='SessionStart', value=[group])]
     result = []
@@ -128,6 +134,8 @@ def read_entry(record, entry):
     check_record(record)
     if entry['role'] == 'host-hook':
         _, value = host_settings(record)
+        if record['mode'] == 'gemini':
+            return [value[entry['name']]] if entry['name'] in value else []
         return [group for group in value.get('hooks', {}).get('SessionStart', []) if group in entry['value']]
     if entry['role'] == 'git-config':
         raw = c.git(Path(record['root']), 'config', '--local', '--null', '--get-all', entry['name'], optional=True)
@@ -140,8 +148,14 @@ def read_entry(record, entry):
 def write_entry(record, entry, wanted):
     if entry['role'] == 'host-hook':
         raw, value = host_settings(record)
-        groups = value.setdefault('hooks', {}).setdefault('SessionStart', [])
-        value['hooks']['SessionStart'] = [group for group in groups if group not in entry['value']] + wanted
+        if record['mode'] == 'gemini':
+            if wanted:
+                value[entry['name']] = wanted[0]
+            else:
+                value.pop(entry['name'], None)
+        else:
+            groups = value.setdefault('hooks', {}).setdefault('SessionStart', [])
+            value['hooks']['SessionStart'] = [group for group in groups if group not in entry['value']] + wanted
         c.atomic_text(host_file(record), c.text_json(value), raw)
         return
     if entry['role'] == 'git-config':
@@ -193,7 +207,7 @@ def inspect_coverage(home, root):
 def dispatch(args, output, home):
     agent = getattr(args, 'agent', None)
     if bool(getattr(args, 'git', False)) == bool(agent) or agent is not None and agent not in adapters.BY_ID:
-        c.fail('invocation.invalid', 'Select exactly one of --git or --agent claude|codex.', 2)
+        c.fail('invocation.invalid', 'Select exactly one of --git or --agent ' + '|'.join(sorted(adapters.BY_ID)) + '.', 2)
     project = getattr(args, 'project', None)
     if agent is None and project is None:
         c.fail('invocation.invalid', 'Per-repository Git installation requires --project.', 2)
@@ -206,7 +220,7 @@ def dispatch(args, output, home):
     key = str(root) + ('::' + agent if agent else '')
     previous = before['installations'].get(key)
     enable = args.command == 'integration.enable'
-    record = previous or dict(root=str(root), identity=c.identity(root), common=str(common), common_identity=c.identity(common),
+    record = previous or dict(root=str(root), identity=c.directory_identity(root), common=str(common), common_identity=c.directory_identity(common),
                               mode=agent or ('named' if named_hooks(root) else 'directory'), interpreter=str(Path(sys.executable).resolve()),
                               program=str(Path(__file__).resolve().parent), home=str(home))
     if project is None:
@@ -392,6 +406,12 @@ def host_hook(home, agent):
     except (OSError, c.MaskError, subprocess.TimeoutExpired):
         ready = False
         message = 'MASK readiness could not finish. Inspect pending recovery before continuing.'
+    if agent == 'gemini':
+        # Antigravity marks a turn errored in headless mode if a hook injects errorMessage.
+        if not ready:
+            message += " This hook is warning-only; strict prelaunch enforcement is 'mask launch'."
+        print(json.dumps(dict(injectSteps=[dict(systemMessage=dict(systemMessage=message))])))
+        return 0
     specific = dict(hookEventName='SessionStart', additionalContext=message)
     output = dict(hookSpecificOutput=specific)
     if adapters.BY_ID[agent].reload_skills:

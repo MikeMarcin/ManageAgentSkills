@@ -108,7 +108,7 @@ class TapBootstrap(unittest.TestCase):
         self.assertEqual([(a['kind'], a['status']) for a in added['actions']], [('config.create', 'applied'), ('source.catalog', 'applied')])
         config = self.read(self.home / 'config.json')
         self.assertEqual(sorted(config), ['default_targets', 'git_timeout_seconds', 'schema_version', 'sources'])
-        self.assertEqual((config['schema_version'], config['default_targets'], config['git_timeout_seconds']), (3, ['claude', 'codex'], 30))
+        self.assertEqual((config['schema_version'], config['default_targets'], config['git_timeout_seconds']), (3, ['claude', 'codex', 'gemini'], 30))
         entry = config['sources'][TAP]
         self.assertEqual(list(config['sources']), [TAP])
         self.assertEqual((entry['repository'], entry['ref'], entry['packages'], entry['authoring']), (self.upstream.as_uri(), 'main', 'skills', None))
@@ -129,7 +129,7 @@ class TapBootstrap(unittest.TestCase):
         self.assertEqual(len(caches), 1)
         self.assertEqual(git(caches[0], 'rev-parse', '--is-bare-repository'), 'true')
         record = self.read(self.home / 'state.json')['projects'][str(self.project)]
-        self.assertEqual((record['mode'], sorted(record['links'])), ('pinned', ['.agents/skills/alpha', '.claude/skills/alpha']))
+        self.assertEqual((record['mode'], sorted(record['links'])), ('pinned', ['.agents/skills/alpha', '.claude/skills/alpha', '.gemini/skills/alpha']))
         for relative, link in record['links'].items():
             self.assert_store_link(self.project / relative, link['link_text'])
         project_controls = [(self.project / name).read_bytes() for name in ('.mask.json', '.mask.lock.json')]

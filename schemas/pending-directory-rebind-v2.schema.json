@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:mask:pending:directory-rebind:v2",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "operation",
+    "root",
+    "scope",
+    "before",
+    "after",
+    "observations"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 2
+    },
+    "operation": {
+      "const": "directory.rebind"
+    },
+    "root": {
+      "type": "string"
+    },
+    "scope": {
+      "enum": [
+        "project",
+        "user"
+      ]
+    },
+    "before": {
+      "$ref": "#/$defs/controls"
+    },
+    "after": {
+      "$ref": "#/$defs/controls"
+    },
+    "observations": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "device",
+          "inode",
+          "volume_uuid"
+        ],
+        "properties": {
+          "device": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 340282366920938463463374607431768211455
+          },
+          "inode": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 340282366920938463463374607431768211455
+          },
+          "volume_uuid": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+                "not": {
+                  "const": "00000000-0000-0000-0000-000000000000"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "controls": {
+      "type": "object",
+      "required": [
+        "state.json",
+        "integration.json",
+        "integrations.json",
+        "selection-policy.json",
+        "fleet/authority.json"
+      ],
+      "properties": {
+        "state.json": {
+          "type": "string"
+        },
+        "integration.json": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "integrations.json": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "selection-policy.json": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fleet/authority.json": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

@@ -88,6 +88,7 @@ def note(data):
 
 
 ACTION_VERBS = {'link.create': 'create link', 'link.remove': 'remove link', 'link.replace': 'replace link', 'link.adopt': 'adopt link', 'link.abandon': 'release link',
+                'discovery_manifest.write': 'write manifest', 'discovery_manifest.remove': 'remove manifest', 'discovery_manifest.abandon': 'release manifest',
                 'native_role.write': 'write role', 'retired_file.remove': 'remove retired file', 'declaration.write': 'write', 'declaration.create': 'create',
                 'lock.write': 'write', 'native_role_lock.write': 'write', 'launcher.install': 'install launcher', 'setup.run': 'run setup', 'config.create': 'create configuration',
                 'config.migrate': 'convert configuration', 'launcher.remove': 'remove launcher', 'source.catalog': 'update tap catalog', 'integration.record': 'record integration', 'skill.import': 'import skill'}
@@ -151,6 +152,8 @@ def actions(output):
 
 
 ACTION_NOUNS = {'link.create': ('link', 'created'), 'link.remove': ('link', 'removed'), 'link.replace': ('link', 'replaced'),
+                'artifact.materialize': ('project skill artifact', 'prepared'),
+                'discovery_manifest.write': ('manifest', 'written'), 'discovery_manifest.remove': ('manifest', 'removed'),
                 'native_role.write': ('role file', 'written'), 'retired_file.remove': ('retired file', 'removed')}
 QUIET_ACTIONS = ('state.record', 'declaration.write', 'declaration.create', 'lock.write', 'native_role_lock.write')  # Bookkeeping, not news.
 
@@ -1182,12 +1185,23 @@ def render_forget(data, output):
     return [headline(output, 'workspace forget')] + fields(data, [('root', 'root'), ('abandoned paths', 'abandoned_paths')]) + actions(output) + plan_guard(data, output)
 
 
+def rebind_repository_boundaries(data):
+    return [f"  Repository approval for {clean(row['repository'])} under {clean(row['under'])} also applies to other checkouts there."
+            for row in data.get('repository_boundaries', ())]
+
+
 def render_lifecycle(data, output):
     if data.get('rebind'):
         verb = 'Rebound' if output['changed'] else 'Would rebind' if output['would_change'] else 'Identity already current for'
-        lines = [f"{verb} {clean(data['scope'])}: {clean(data['root'])}",
-                 '  Existing approvals and managed links preserved.',
-                 '  Run mask repair to check readiness.']
+        lines = [f"{verb} {clean(data['scope'])}: {clean(data['root'])}"]
+        for path, evidence in data.get('observations', {}).items():
+            volume = evidence['volume_uuid'] or 'unavailable'
+            lines.append(f"  Volume UUID {volume}, device {evidence['device']}, inode {evidence['inode']} at {clean(path)}")
+        lines.extend('  ' + clean(path) for path in data.get('files', []))
+        if data.get('fleet_scopes'):
+            lines.append('  fleet/authority.json scopes: ' + ', '.join(sorted(data['fleet_scopes'])))
+        lines.extend(rebind_repository_boundaries(data))
+        lines += ['  Existing approvals and managed links preserved.', '  Run mask repair to check readiness.']
         return lines + plan_guard(data, output)
     if data.get('recovery'):
         return render_recover(data, output)
@@ -1322,6 +1336,15 @@ def fleet_rollout_lines(data):
             if not data.get('device_results'):
                 for change in row.get('changes', []):
                     lines.append(f"    {clean(change['coordinate'])} {clean(change['before_commit'])} → {clean(change['after_commit'])}")
+                for action in row.get('task', {}).get('actions', []):
+                    if action['kind'] == 'setup.run':
+                        lines.append(f"    Setup {clean(action['coordinate'])}:{clean(action['action'])} ({clean(action['fingerprint'])})")
+                        lines.append(f"      {clean(action['interpreter'])} {clean(action['path'])}")
+                        lines.append('      Roles: ' + ', '.join(clean(role) for role in action['native_roles']))
+                    elif action['kind'] == 'file.backup_replace':
+                        lines.append(f"    Back up and replace {clean(action['path'])} ({clean(action['before_sha256'])})")
+                if row.get('task', {}).get('preparation'):
+                    lines.append('    Exact granted content verified in device cache/store; no consumer files or setup changed during preview.')
         if 'complete' in data:
             lines.append('  All requested effects verified.' if data['complete'] else '  Some requested effects remain incomplete.')
         return lines
@@ -1673,7 +1696,7 @@ def compact_task_review(output, rows, shared, exact):
         for item in variants:
             roles = item['action'].get('native_roles') or []
             agents = sorted({role.split('/', 1)[0] for role in roles})
-            targets = joined([{'claude': 'Claude', 'codex': 'Codex'}.get(agent, agent) for agent in agents])
+            targets = joined([{'claude': 'Claude', 'codex': 'Codex', 'gemini': 'Gemini'}.get(agent, agent) for agent in agents])
             locations = list(dict.fromkeys(item['roots']))
             where = plural(len(locations), 'location') + (': ' + clean(locations[0]) if len(locations) == 1 else '')
             lines.append(f"      {plural(len(roles), 'role file')} for {targets} in {where}")
@@ -2022,7 +2045,7 @@ OPTION_HELP = {
     'output': 'Explicit destination for the generated files.',
     'effective': 'Flatten the effective selection into a standalone declaration.',
     'freeze-agents': 'Resolve all-agent values to the currently supported adapter IDs.',
-    'rebind': 'Review device-number recovery for an existing canonical directory with the same inode; preserves existing approvals and ends before setup',
+    'rebind': 'Review updated identity evidence for the same canonical directory and inode, including existing fleet bindings',
     'bundle': 'Source-qualified bundle name: SOURCE/NAME',
     'source': 'Filter bundles to one approved source alias',
     'replace': 'Replace only this named local bundle contribution; review exclusive removals',

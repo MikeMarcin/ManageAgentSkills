@@ -427,7 +427,7 @@ class UpdateSafetyOnTaps(UpdateFixture):
         shutil.copytree(GENERATED.with_name('static-package'), package)
         self.publish('static package')
         self.call('source', 'fetch', TAP)
-        shutil.copytree(CONTEXT, self.project / '.mask')
+        shutil.copytree(CONTEXT / 'skill-config', self.project / '.mask/skill-config')
         self.call('install', TAP + '/implement-rfc', '--project', self.project)
         shutil.rmtree(package)
         shutil.copytree(GENERATED, package)

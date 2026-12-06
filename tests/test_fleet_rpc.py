@@ -19,11 +19,14 @@ REVISION = core.digest(b'fleet fixture revision')
 
 
 class FleetRpcFixture(FleetFixture):
+    def personal_directory(self):
+        return self.base / 'personal home ü'
+
     def setUp(self):
         super().setUp()
         self.controller, self.device = self.enroll_local()
         self.signer = fleet.get_identity(self.controller_home, 'controller')
-        self.personal = self.base / 'personal home ü'
+        self.personal = self.personal_directory()
         self.personal.mkdir()
         self.remote = self.base / 'remote.git'
         self.source = self.base / 'source'

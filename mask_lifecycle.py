@@ -20,7 +20,7 @@ def review(args, output, planned, rows):
     for entry in planned.get('workflow_readiness', []):
         for skill in entry['skills']:
             for role in skill['roles']:
-                if role.get('observed_sha256') and (role['state'] == 'modified' or
+                if role.get('observed_sha256') and (role['state'] in ('modified', 'setup_required') or
                         any(write['root'] == entry['root'] and write['relative'] == role['path'] and write.get('repair')
                             for write in planned['intent'].get('native_roles', []))):
                     path = str(Path(entry['root']) / role['path'])
@@ -103,7 +103,7 @@ def execute(args, output, home, config, roots, before, candidate, prepare, *, de
             c.fail('plan.stale', 'The task changed during preparation; no consumer changes were applied.', 4)
         progress.phase('Applying skill links and version locks')
         fs.execute(planned, home, output)
-        operation = 'ensure'  # After activation, every task uses the pinned readiness service.
+        operation = 'remove' if planned['intent']['operation'] == 'remove' else 'ensure'  # After activation, every task uses the pinned readiness service.
         def replan(staged=None):
             state = c.state(c.read_json(home / 'state.json', 'state', default=c.empty_state()))
             return fs.plan(config, state, roots, home=home, operation=operation,
@@ -136,6 +136,10 @@ def restore(args, output, home, *, registering=False):
         consumers = [(root, scope)]
     else:
         consumers = [(root, c.consumer_scope(state, root)) for root in mask.selected_roots(args, state)]
+    records = c.consumer_records(state)
+    for root, scope in consumers:
+        if str(root) in records:
+            c.registered_root(root, records[str(root)], scope)
     roots = [root for root, _ in consumers]
     before = pinned.snapshot(home, consumers)
     declarations, locks, views = {}, {}, {}

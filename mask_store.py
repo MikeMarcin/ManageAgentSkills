@@ -24,12 +24,13 @@ def observational():
     yield
 
 
-def location(home, digest, identifier):
+def location(home, digest, identifier, *, store_path='store', check_parents=True):
     if not isinstance(digest, str) or not r.SHA.fullmatch(digest):
         c.fail('artifact.invalid', 'Artifact paths require a full SHA-256 payload digest.', 4)
     c.skill_id(identifier)
-    root = Path(home) / 'store/v1' / digest[7:]
-    c.parents_safe(Path(home.anchor), root / 'payload' / identifier)
+    root = home / store_path / 'v1' / digest[7:]
+    if check_parents:
+        c.parents_safe(Path(home.anchor), root / 'payload' / identifier)
     return root, root / 'payload' / identifier
 
 
@@ -204,9 +205,9 @@ def cleanup(stage, identity):
     shutil.rmtree(stage)
 
 
-def materialize(home, row, payload, *, dry_run=False, effects=None):
+def materialize(home, row, payload, *, dry_run=False, effects=None, store_path='store'):
     checked = checked_payload(payload, row)
-    root, target = location(home, row['payload_digest'], row['id'])
+    root, target = location(home, row['payload_digest'], row['id'], store_path=store_path)
     effects = effects if effects is not None else {}
     effects.update(path=str(target), reused=False, created=False, retained_directories=[])
     if c.kind(root) != 'missing':
@@ -222,7 +223,7 @@ def materialize(home, row, payload, *, dry_run=False, effects=None):
         return effects
     c.parents_safe(Path(home.anchor), root / 'manifest.json')
     home_identity = c.identity(home)
-    absent = [path for path in (home / 'store', root.parent) if c.kind(path) == 'missing']
+    absent = [path for path in reversed(root.parents) if path != home and path.is_relative_to(home) and c.kind(path) == 'missing']
     try:
         root.parent.mkdir(parents=True, exist_ok=True)
     finally:

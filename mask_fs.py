@@ -13,6 +13,11 @@ import mask_workflow as workflow
 
 
 WINERROR_UNTRUSTED_MOUNT_POINT = 448
+ANTIGRAVITY = adapters.BY_ID['gemini']
+PROJECT_DISCOVERY_LIMITS = {
+    'outside_workspace': ('target.discovery_outside_workspace', 'Antigravity skips development skills outside the checkout.'),
+    'workspace_root_package': ('target.discovery_root_package', 'Antigravity needs the development package in a subdirectory of the checkout.'),
+}
 
 
 def link_value(path):
@@ -45,6 +50,142 @@ def creation_link_text(source):
     return raw
 
 
+def project_artifact_location(root, row):
+    import mask_store as store
+    return store.location(root, row['payload_digest'], row['id'], store_path=ANTIGRAVITY.project_skill_store,
+                          check_parents=False)
+
+
+def project_discovery_entries(root, record, config, home):
+    """Derive the relative manifest and its exact package inputs from owned links."""
+    by_parent, rows, live, excluded = {}, [], [], []
+    for _, link in sorted(record['links'].items()):
+        if link['target'] != ANTIGRAVITY.id:
+            continue
+        if 'dev' in link:
+            target = pinned.target(link, config, home)
+            if target == root or not target.is_relative_to(root):
+                excluded.append((link, 'workspace_root_package' if target == root else 'outside_workspace'))
+                continue
+            live.append(target)
+        else:
+            row = link['resolution']
+            target = project_artifact_location(root, row)[1]
+            rows.append(row)
+        by_parent.setdefault(target.parent.relative_to(root).as_posix(), set()).add(target.name)
+    entries = [dict(path=parent, include_only=sorted(names)) for parent, names in sorted(by_parent.items())]
+    return entries, rows, live, excluded
+
+
+def check_project_discovery_development(root, live):
+    for target in live:
+        c.parents_safe(root, target)
+        if c.kind(target) != 'directory' or target.resolve() != target:
+            c.fail('target.discovery_outside_workspace', 'Antigravity needs a real development package inside the checkout.', 4,
+                   path=str(target), root=str(root))
+
+
+def missing_project_artifacts(root, rows):
+    import mask_store as store
+    for row in rows:
+        artifact, target = project_artifact_location(root, row)
+        c.parents_safe(root, artifact)
+        if c.kind(artifact) == 'missing':
+            yield dict(path=str(target), resolution=row)
+        else:
+            store.verify_tree(artifact, row)
+
+
+def journaled_project_discovery(pending, home, side):
+    """Find the exact projects whose manifest receipt uses the checkout-local layout.
+
+    Old journals and link-only adoption can leave legacy manifest ownership. Its
+    hash differs from the derived layout, so journal replay preserves its meaning.
+    """
+    state = pending[side + '_state']
+    relative = ANTIGRAVITY.manifest_path('project', 'skills')
+    for key in pending['selected']:
+        record = state['projects'].get(key, {})
+        owned = record.get('discovery_manifests', {}).get(relative)
+        if not owned:
+            continue
+        root = Path(key)
+        entries, rows, live, _ = project_discovery_entries(root, record, pending['config'], home)
+        content = c.text_json(dict(entries=entries))
+        if entries and owned['sha256'] == workflow.sha256(content.encode('utf-8')):
+            yield root, relative, content, rows, live
+
+
+def project_discovery_preflight(pending, home):
+    changing = {(entry['root'], entry['relative']) for entry in pending.get('discovery_manifests', [])}
+    missing = []
+    for root, relative, content, rows, live in journaled_project_discovery(pending, home, 'after'):
+        if (str(root), relative) not in changing:
+            target = root / relative
+            c.parents_safe(root, target)
+            if c.read_text(target, 'recovery', missing=True) != content:
+                c.fail('recovery.conflict', 'Retained Antigravity discovery manifest changed before applying.', 8, path=str(target))
+        check_project_discovery_development(root, live)
+        missing.extend((root, item['resolution']) for item in missing_project_artifacts(root, rows))
+    return missing
+
+
+def retained_project_artifacts(pending, home):
+    import mask_store as store
+    active = {project_artifact_location(root, row)[1]
+              for root, _, _, rows, _ in journaled_project_discovery(pending, home, 'before') for row in rows}
+    retained = []
+    for root, _, _, rows, _ in journaled_project_discovery(pending, home, 'after'):
+        for row in rows:
+            artifact, target = project_artifact_location(root, row)
+            if target in active:
+                continue
+            try:
+                c.parents_safe(root, artifact)
+                if c.kind(artifact) != 'missing':
+                    store.verify_tree(artifact, row)
+                    retained.append(str(target))
+            except (c.MaskError, OSError):
+                # Rollback may safely unreference an unverified artifact without deleting it.
+                continue
+    return retained
+
+
+def desired_discovery_manifests(root, scope, next_record, config, home, *, project_entries):
+    """Build deterministic Antigravity discovery manifests for adapters that declare them."""
+    desired = {}
+    for adapter in adapters.BUILTINS:
+        skills_rel = adapter.manifest_path(scope, 'skills')
+        if skills_rel is not None:
+            if scope == 'project' and adapter == ANTIGRAVITY:
+                entries = project_entries
+            else:
+                by_parent = {}
+                for link in next_record['links'].values():
+                    if link['target'] == adapter.id:
+                        target = pinned.target(link, config, home)
+                        by_parent.setdefault(str(target.parent), set()).add(target.name)
+                entries = [dict(path=parent, include_only=sorted(names)) for parent, names in sorted(by_parent.items())]
+            if entries:
+                content = c.text_json(dict(entries=entries))
+                desired[skills_rel] = dict(agent=adapter.id, kind='skills', content=content, sha256=workflow.sha256(content.encode('utf-8')))
+        agents_rel = adapter.manifest_path(scope, 'agents')
+        if agents_rel is not None and any(role['agent'] == adapter.id for role in next_record.get('native_roles', {}).values()):
+            entry_path = adapter.roles_path if scope == 'project' else str(root / adapter.roles_path)
+            content = c.text_json(dict(entries=[dict(path=entry_path)]))
+            desired[agents_rel] = dict(agent=adapter.id, kind='agents', content=content, sha256=workflow.sha256(content.encode('utf-8')))
+    return desired
+
+
+def manifest_ancestors(root, relative):
+    result = []
+    current = Path(root)
+    for part in Path(relative).parts[:-1]:
+        current = current / part
+        result.append(current)
+    return result
+
+
 def plan(config, state, roots, *, proposals=None, register=(), unregister=(), keep_links=False, operation='apply', home=None, user_root=None, register_only=False, inactive=(), lock_proposals=None, dev_proposals=None, payload_views=None, selection_policy=None, staged_roles=None, repair_roles=False, repair_links=False, workflow_profiles=None, retire_files=None, profile_proposals=None):
     """One observational plan; every owned link text names a store payload or an explicit dev link.
 
@@ -60,6 +201,7 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
     policy_value = selection.policy(selection_policy) if selection_policy is not None else selection.read_policy(home)[0] if home is not None else selection.policy()
     typed_files, uses_pinned = [], selection_policy is not None
     role_files, workflow_reports, released_roles, retired_files = [], [], [], []
+    discovery_manifest_writes, project_materializations = [], []
     outcomes, package_views = [], {}
     for root in sorted(roots, key=str):
         key = str(root)
@@ -70,17 +212,21 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
         try:
             if record is None and key not in register:
                 c.fail(scope + '.not_registered', 'Consumer is not registered.', 4, root=key)
-            if key in register:
-                c.registration_safe(root, home, state, scope)
             if key in unregister and keep_links:
                 c.set_consumer(after, root, None, scope)
                 actions.extend(dict(kind='link.abandon', status='planned', path=str(root / rel)) for rel in record['links'])
+                actions.extend(dict(kind='discovery_manifest.abandon', status='planned', path=str(root / rel)) for rel in record.get('discovery_manifests', {}))
                 observations.append(dict(root=key, scope=scope, abandoned=record))
                 continue
             if record:
-                c.registered_root(root, record, scope)
+                observed_identity = c.registered_root(root, record, scope)
             elif not root.is_dir():
                 c.fail('project.unavailable', 'Project is unavailable.', 4, root=key)
+            else:
+                observed_identity = c.directory_identity(root)
+            if key in register:
+                c.registration_safe(root, home, state, scope)
+            binding = record['root_identity'] if record else observed_identity
             before_text = c.read_text(manifest_path, 'manifest', missing=key in inactive or key in proposals)
             if key in inactive:
                 if before_text is not None or record is None:
@@ -107,7 +253,7 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
             if devs and operation in ('apply', 'upgrade', 'ensure'):
                 c.fail('dev_link.active', 'Explicit dev-link is unpinned; use skill dev-link --to-pinned before ordinary reconciliation.', 4)
             if key not in unregister and key not in inactive:
-                expected = pinned.expected_links(home, desired, locked, config, payload_views, root=root, scope=scope, policy_value=policy_value, devs=devs, outcomes=outcomes, profiles=profiles)
+                expected = pinned.expected_links(home, desired, locked, config, payload_views, root=root, scope=scope, policy_value=policy_value, devs=devs, outcomes=outcomes, profiles=profiles, physical_identity=observed_identity)
                 for link in expected.values():
                     dev = devs.get(resolve.coordinate(link['resolution']))
                     if dev is not None:
@@ -115,7 +261,7 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
                         pinned.observe_dev(dev, config)
                         link['dev'] = dev
                         link['link_text'] = creation_link_text(pinned.target(link, config, home))
-            next_record = dict(root=key, root_identity=c.identity(root), mode='pinned', last_manifest=desired,
+            next_record = dict(root=key, root_identity=binding, mode='pinned', last_manifest=desired,
                                last_manifest_digest=resolve.selection_digest(desired), last_source_revision=None,
                                last_lock=locked, links={})
             if profiles:
@@ -132,6 +278,9 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
                         actions.append(dict(kind=role + '.write', status='planned', path=str(c.declaration_path(root, scope, home) if role == 'declaration' else resolve.lock_path(root, scope, home))))
             if register_only:
                 expected = old_links
+            elif operation == 'remove':
+                # Uninstalling withdraws requested contributions without reconciling retained skills onto newly available adapters.
+                expected = {relative: link for relative, link in expected.items() if relative in old_links}
             next_record['links'] = {}
             leaves = []
             for relative in sorted(set(old_links) | set(expected)):
@@ -196,14 +345,71 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
             for entry in roles['writes']:
                 role_files.append(entry)
                 actions.append(dict(kind='native_role.write' if entry['after'] is not None else 'native_role.remove', status='planned', path=str(root / entry['relative']), skill=entry['skill'], target=entry['agent'], name=entry['name']))
+            old_manifests = (record or {}).get('discovery_manifests', {})
+            project_discovery = {}
+            if register_only:
+                next_manifests = copy.deepcopy(old_manifests)
+            else:
+                entries, missing = [], []
+                if scope == 'project' and key not in unregister and key not in inactive:
+                    entries, artifact_rows, live, excluded = project_discovery_entries(root, next_record, config, home)
+                    check_project_discovery_development(root, live)
+                    missing = list(missing_project_artifacts(root, artifact_rows))
+                    for link, reason in excluded:
+                        if bindings[link['skill']] == {ANTIGRAVITY.id}:
+                            code, message = PROJECT_DISCOVERY_LIMITS[reason]
+                            c.fail(code, message, 4, root=key, skill=link['skill'])
+                        project_discovery[link['skill']] = reason
+                wanted_manifests = {} if (key in unregister or key in inactive) else desired_discovery_manifests(root, scope, next_record, config, home, project_entries=entries)
+                next_manifests = {}
+                for relative in sorted(set(old_manifests) | set(wanted_manifests)):
+                    path = root / relative
+                    c.parents_safe(root, path)
+                    observed = c.kind(path)
+                    if observed not in ('missing', 'file'):
+                        c.fail('target.collision', 'A non-file entry occupies the discovery manifest target.', 4, path=str(path), existing_type=observed)
+                    before = c.read_text(path, 'manifest', missing=True)
+                    old_item = old_manifests.get(relative)
+                    wanted_item = wanted_manifests.get(relative)
+                    if before is not None:
+                        if old_item is None:
+                            c.fail('target.collision', 'An unmanaged discovery manifest occupies the target; preserve it and inspect.', 4, path=str(path))
+                        if workflow.sha256(before.encode('utf-8')) != old_item['sha256']:
+                            c.fail('target.drift', 'An owned discovery manifest changed outside MASK; preserve it and inspect.', 4, path=str(path))
+                    after_text = wanted_item['content'] if wanted_item is not None else None
+                    if wanted_item is not None:
+                        next_manifests[relative] = dict(agent=wanted_item['agent'], kind=wanted_item['kind'], sha256=wanted_item['sha256'])
+                    if before != after_text or (old_item is not None and wanted_item is None):
+                        meta = wanted_item or old_item
+                        discovery_manifest_writes.append(dict(root=key, relative=relative, agent=meta['agent'], kind=meta['kind'], before=before, after=after_text))
+                        actions.append(dict(kind='discovery_manifest.write' if after_text is not None else 'discovery_manifest.remove', status='planned', path=str(path), target=meta['agent'], manifest_kind=meta['kind']))
+                    if scope == 'project' and relative == ANTIGRAVITY.skill_manifest_project and wanted_item is not None:
+                        waiting = {item['resolution']['id'] for item in missing}
+                        for skill, agents in bindings.items():
+                            if ANTIGRAVITY.id in agents and skill not in project_discovery:
+                                project_discovery[skill] = 'configured' if before == after_text and skill not in waiting else 'pending'
+                for item in missing:
+                    project_materializations.append(dict(root=key, **item))
+                    actions.append(dict(kind='artifact.materialize', status='planned', path=item['path'],
+                                        skill=item['resolution']['id'], target=ANTIGRAVITY.id))
+            if next_manifests:
+                next_record['discovery_manifests'] = next_manifests
+            else:
+                next_record.pop('discovery_manifests', None)
             released_roles.extend(dict(item, root=key) for item in roles['released'])
             workflow_reports.append(dict(root=key, scope=scope, skills=roles['reports'], complete=all(item['complete'] for item in roles['reports'])))
             for outcome in outcomes:
+                if outcome['root'] != key:
+                    continue
+                if outcome['agent'] == ANTIGRAVITY.id and outcome['skill'] in project_discovery:
+                    outcome['discovery'] = project_discovery[outcome['skill']]
+                    if outcome['discovery'] != 'configured':
+                        continue  # Ownership of a link alone does not provide project discovery.
                 relative = adapters.relative(outcome['agent'], scope, outcome['skill']) if outcome.get('agent') in adapters.BY_ID else ''
                 owned = next_record['links'].get(relative)
-                if outcome['root'] == key and outcome['status'] == 'selected' and outcome.get('target_verified', False) and owned is not None and link_value(root / relative) == dict(type='symlink', link_text=owned['link_text']):
+                if outcome['status'] == 'selected' and outcome.get('target_verified', False) and owned is not None and link_value(root / relative) == dict(type='symlink', link_text=owned['link_text']):
                     outcome['status'] = 'deployed'
-            observations.append(dict(root=key, scope=scope, identity=c.identity(root), manifest=desired, manifest_path=str(manifest_path), manifest_bytes=c.digest(before_text.encode()) if before_text is not None else None, leaves=leaves))
+            observations.append(dict(root=key, scope=scope, identity=binding, manifest=desired, manifest_path=str(manifest_path), manifest_bytes=c.digest(before_text.encode()) if before_text is not None else None, leaves=leaves))
             c.set_consumer(after, root, None if key in unregister else next_record, scope)
         except c.MaskError as error:
             blockers.append(error.as_dict())
@@ -221,9 +427,13 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
     if role_files:
         # Only planned role effects bind the hash; an observation that merely differs in detail must not stale a reviewed plan.
         payload['native_roles'] = role_files
+    if discovery_manifest_writes:
+        payload['discovery_manifests'] = discovery_manifest_writes
+    if project_materializations:
+        payload['project_materializations'] = project_materializations
     if retired_files:
         payload['retired_files'] = retired_files
-    development = pinned.development_observations(state, after, [str(root) for root in roots], config) if uses_pinned else []
+    development = pinned.development_observations(state, after, [str(root) for root in roots], config, operation) if uses_pinned else []
     if development:
         payload['development'] = development
     if profile_proposals:
@@ -243,6 +453,8 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
         result['package_views'] = package_views  # For setup proposals only; public_plan never publishes it.
     if role_files:
         result['intent']['native_roles'] = role_files
+    if discovery_manifest_writes:
+        result['intent']['discovery_manifests'] = discovery_manifest_writes
     if retired_files:
         result['intent']['retired_files'] = retired_files
     if development or operation == 'source.dev-link':
@@ -315,6 +527,9 @@ def public_plan(planned, output):
     for row in planned.get('outcomes', []):
         if row['status'] == 'overridden':
             output['warnings'].append(dict(code='compatibility.local_override', message=row['reason'], coordinate=row['coordinate'], root=row['root'], agent=row['agent']))
+        if row.get('discovery') in PROJECT_DISCOVERY_LIMITS:
+            code, message = PROJECT_DISCOVERY_LIMITS[row['discovery']]
+            output['warnings'].append(dict(code=code, message=message, coordinate=row['coordinate'], root=row['root'], agent=row['agent']))
     if not planned['projects'] and not planned.get('users') and not planned['blockers']:
         output['warnings'].append(dict(code='project.empty_registry', message='No registered projects selected.'))
 
@@ -340,6 +555,11 @@ def required_directories(intent):
             for parent in (leaf.parent.parent, leaf.parent):
                 if c.kind(parent) == 'missing':
                     directories.add(str(parent))
+    for entry in intent.get('discovery_manifests', []):
+        if entry['after'] is not None:
+            for parent in manifest_ancestors(entry['root'], entry['relative']):
+                if c.kind(parent) == 'missing':
+                    directories.add(str(parent))
     directories.update(workflow.role_directories(intent))
     return sorted(directories)
 
@@ -348,7 +568,7 @@ def make_pending(planned, home):
     import uuid
     intent = copy.deepcopy(planned['intent'])
     version = max(intent['before_state']['schema_version'], intent['after_state']['schema_version'])
-    if any(key in intent for key in ('controls', 'selection_change', 'native_roles', 'retired_files')):
+    if any(key in intent for key in ('controls', 'selection_change', 'native_roles', 'discovery_manifests', 'retired_files')):
         version = 3
     intent.update(schema_version=version, transaction_id=str(uuid.uuid4()), phase='prepared',
                   base_generation=intent['before_state']['generation'],
@@ -362,7 +582,7 @@ def validate_pending(pending, home):
     import mask_selection as selection
     c.fields(pending, ('schema_version', 'transaction_id', 'phase', 'operation', 'base_generation', 'selected',
                       'links', 'manifests', 'before_state', 'after_state', 'config', 'before_state_text', 'after_state_text', 'directories'),
-             ('git', 'launcher', 'controls', 'files', 'pinned', 'development', 'selection_change', 'native_roles', 'setup', 'retired_files', 'fleet'), 'recovery', versions=(1, 2, 3))
+             ('git', 'launcher', 'controls', 'files', 'pinned', 'development', 'selection_change', 'native_roles', 'discovery_manifests', 'setup', 'retired_files', 'fleet'), 'recovery', versions=(1, 2, 3))
     if pending['operation'] not in {'selection-policy.set', 'selection-policy.clear', 'compatibility.override', 'compatibility.clear', 'project.set-agents', 'user.set-agents', 'source.dev-link', 'ensure', 'ensure.deactivate', 'apply', 'project.register', 'project.unregister', 'project.set-targets', 'user.register', 'user.unregister', 'user.set-targets', 'upgrade', 'update', 'self.install', 'self.uninstall', 'install', 'remove', 'profile.subscribe', 'profile.unsubscribe'}:
         c.fail('recovery.conflict', 'Unknown pending operation.', 8)
     if pending['operation'].startswith('ensure') and pending['schema_version'] != 3:
@@ -380,7 +600,7 @@ def validate_pending(pending, home):
         from mask_git import validate_git_intent
         validate_git_intent(pending['git'], Path(__file__).resolve().parent)
     before, after = c.state(pending['before_state']), c.state(pending['after_state'])
-    if pending['schema_version'] != (3 if any(key in pending for key in ('controls', 'selection_change', 'native_roles', 'retired_files')) else max(before['schema_version'], after['schema_version'])):
+    if pending['schema_version'] != (3 if any(key in pending for key in ('controls', 'selection_change', 'native_roles', 'discovery_manifests', 'retired_files')) else max(before['schema_version'], after['schema_version'])):
         c.fail('recovery.conflict', 'Journal version disagrees with its states.', 8)
     if before['schema_version'] != after['schema_version'] and not (pending['operation'] in ('user.register', 'install') and before['schema_version'] == 1 and after['schema_version'] == 2 and before.get('user') is None and after.get('user') is not None) and not (before['schema_version'] < 3 and after['schema_version'] == 3 and 'pinned' in pending):
         c.fail('recovery.conflict', 'Only user registration may upgrade the state schema.', 8)
@@ -424,12 +644,49 @@ def validate_pending(pending, home):
         if pending['schema_version'] != 3 or not isinstance(pending.get('files'), list):
             c.fail('recovery.conflict', 'Pinned journals require typed files and version 3.', 8)
         pinned.validate_observations(pending, home)
-    elif 'files' in pending or max(before['schema_version'], after['schema_version']) < 3 and pending['schema_version'] == 3 and 'controls' not in pending and 'native_roles' not in pending:
+    elif 'files' in pending or max(before['schema_version'], after['schema_version']) < 3 and pending['schema_version'] == 3 and 'controls' not in pending and 'native_roles' not in pending and 'discovery_manifests' not in pending:
         c.fail('recovery.conflict', 'Unexpected journal extension.', 8)
     if 'native_roles' in pending:
         if not isinstance(pending['native_roles'], list) or not pending['native_roles'] or any(not isinstance(item, dict) for item in pending['native_roles']):
             c.fail('recovery.conflict', 'Typed native role journal entries must be a nonempty list.', 8)
         workflow.validate_pending_roles(pending, before, after)
+    manifest_keys = set()
+    if 'discovery_manifests' in pending:
+        if not isinstance(pending['discovery_manifests'], list) or not pending['discovery_manifests'] or any(not isinstance(item, dict) for item in pending['discovery_manifests']):
+            c.fail('recovery.conflict', 'Discovery manifest journal entries must be a nonempty list.', 8)
+        for entry in pending['discovery_manifests']:
+            c.fields(entry, ('root', 'relative', 'agent', 'kind', 'before', 'after'), family='recovery')
+            if entry['root'] not in selected or entry['agent'] not in adapters.BY_ID or entry['kind'] not in ('skills', 'agents'):
+                c.fail('recovery.conflict', 'Unsafe pending discovery manifest target.', 8)
+            entry_scope = c.consumer_scope(before if entry['root'] in before_records else after, entry['root'])
+            if entry['relative'] != adapters.BY_ID[entry['agent']].manifest_path(entry_scope, entry['kind']):
+                c.fail('recovery.conflict', 'Unsafe pending discovery manifest path.', 8)
+            mkey = (entry['root'], entry['relative'])
+            if mkey in manifest_keys:
+                c.fail('recovery.conflict', 'Duplicate pending discovery manifest transition.', 8)
+            manifest_keys.add(mkey)
+            for side, state in (('before', before), ('after', after)):
+                raw = entry[side]
+                if raw is not None and not isinstance(raw, str):
+                    c.fail('recovery.conflict', 'Invalid pending discovery manifest bytes.', 8)
+                owned = c.consumer_records(state).get(entry['root'], {}).get('discovery_manifests', {}).get(entry['relative'])
+                if raw is not None:
+                    if not owned or owned['agent'] != entry['agent'] or owned['kind'] != entry['kind'] or owned['sha256'] != workflow.sha256(raw.encode('utf-8')):
+                        c.fail('recovery.conflict', 'Pending discovery manifest disagrees with ownership state.', 8)
+                elif side == 'after' and owned is not None:
+                    c.fail('recovery.conflict', 'Pending discovery manifest omits its desired ownership target.', 8)
+            if entry['before'] is None and entry['after'] is None:
+                old_owned = (before_records.get(entry['root']) or {}).get('discovery_manifests', {}).get(entry['relative'])
+                new_owned = (after_records.get(entry['root']) or {}).get('discovery_manifests', {}).get(entry['relative'])
+                if not old_owned or new_owned is not None or old_owned['agent'] != entry['agent'] or old_owned['kind'] != entry['kind']:
+                    c.fail('recovery.conflict', 'Pending discovery manifest release requires retiring existing ownership.', 8)
+    for root in selected:
+        old_dm = (before_records.get(root) or {}).get('discovery_manifests', {})
+        new_dm = (after_records.get(root) or {}).get('discovery_manifests', {})
+        for relative in old_dm.keys() | new_dm.keys():
+            if old_dm.get(relative) != new_dm.get(relative) and (root, relative) not in manifest_keys:
+                if not (pending['operation'] == c.consumer_scope(before, root) + '.unregister' and after_records.get(root) is None and not pending['links'] and not pending.get('discovery_manifests')):
+                    c.fail('recovery.conflict', 'Journal omits an owned discovery manifest transition.', 8)
     if 'setup' in pending:
         from mask_setup import validate_journal
         validate_journal(pending)
@@ -444,8 +701,11 @@ def validate_pending(pending, home):
     elif before['launchers'] != after['launchers']:
         c.fail('recovery.conflict', 'Link operations cannot change launcher ownership.', 8)
     for root in before_records.keys() | after_records.keys():
-        if root in before_records and root in after_records and c.consumer_scope(before, root) != c.consumer_scope(after, root):
-            c.fail('recovery.conflict', 'A journal cannot change a consumer scope.', 8)
+        if root in before_records and root in after_records:
+            if c.consumer_scope(before, root) != c.consumer_scope(after, root):
+                c.fail('recovery.conflict', 'A journal cannot change a consumer scope.', 8)
+            if before_records[root]['root_identity'] != after_records[root]['root_identity']:
+                c.fail('recovery.conflict', 'An ordinary journal cannot change registered directory identity.', 8)
         if root not in selected and before_records.get(root) != after_records.get(root):
             c.fail('recovery.conflict', 'Pending state changes an unselected project.', 8)
     previous_user, next_user = before.get('user') or {}, after.get('user') or {}
@@ -464,13 +724,15 @@ def validate_pending(pending, home):
     for key in selected:
         record = before_records.get(key) or after_records[key]
         # Explicit keep-links may abandon an unavailable root without effects.
-        touches = any(entry.get('root') == key for entry in pending['links'] + pending['manifests'] + pending.get('files', []))
+        touches = any(entry.get('root') == key for entry in pending['links'] + pending['manifests'] + pending.get('files', []) + pending.get('discovery_manifests', []))
         if touches or pending['operation'] in ('project.register', 'user.register', 'ensure', 'ensure.deactivate'):
             selected_state = before if key in before_records else after
             c.registered_root(Path(key), record, c.consumer_scope(selected_state, key))
         selected_state = before if key in before_records else after
         for adapter in adapters.paths(c.consumer_scope(selected_state, key)).values():
             allowed_directories.update((str(Path(key) / Path(adapter).parent), str(Path(key) / adapter)))
+        for _, _, rel in adapters.manifest_paths(c.consumer_scope(selected_state, key)):
+            allowed_directories.update(str(parent) for parent in manifest_ancestors(key, rel))
         allowed_directories.update(workflow.allowed_directories(key, c.consumer_scope(selected_state, key)))
     if not isinstance(pending['directories'], list) or not set(pending['directories']) <= allowed_directories:
         c.fail('recovery.conflict', 'Unsafe pending directory intent.', 8)
@@ -571,6 +833,13 @@ def check_current(pending, home, *, side='after'):
         if c.read_text(pinned.file_path(entry, home), missing=True) not in (entry['before'], entry['after']):
             c.fail('recovery.conflict', 'A typed pending control was edited.', 8)
     workflow.check_roles(pending)
+    for entry in pending.get('discovery_manifests', []):
+        path = Path(entry['root']) / entry['relative']
+        c.parents_safe(Path(entry['root']), path)
+        if c.kind(path) not in ('missing', 'file'):
+            c.fail('recovery.conflict', 'A pending discovery manifest was replaced by a non-file.', 8, path=str(path))
+        if c.read_text(path, 'recovery', missing=True) not in (entry['before'], entry['after']):
+            c.fail('recovery.conflict', 'A pending discovery manifest was edited.', 8, path=str(path))
     from mask_repair import check_retired
     check_retired(pending)
     if 'setup' in pending:
@@ -579,6 +848,14 @@ def check_current(pending, home, *, side='after'):
     actual = c.read_text(home / 'state.json', 'state', missing=True)
     if actual not in (pending['before_state_text'], pending['after_state_text']):
         c.fail('recovery.conflict', 'Registry changed after the pending operation.', 8)
+    if side == 'after':
+        try:
+            return project_discovery_preflight(pending, home)
+        except c.MaskError as error:
+            if error.code == 'recovery.conflict':
+                raise
+            c.fail('recovery.conflict', 'A pending Antigravity discovery target failed verification.', 8, cause=error.as_dict())
+    return []
 
 
 def recoverable_link(actual, entry):
@@ -637,9 +914,16 @@ def retained_link_repairs(pending):
     return retained
 
 
-def restore(pending, home, side, *, inject=False):
-    check_current(pending, home, side=side)
+def restore(pending, home, side, *, inject=False, project_artifacts=None):
+    import mask_store as store
+    missing = check_current(pending, home, side=side)
     if side == 'after':
+        for root, row in missing:
+            observation = {}
+            if project_artifacts is not None:
+                project_artifacts.append(observation)
+            store.materialize(root, row, store.verify(home, row, as_payload=True), effects=observation,
+                              store_path=ANTIGRAVITY.project_skill_store)
         from mask_repair import save_backups
         save_backups(pending, home)
     if 'launcher' in pending:
@@ -686,6 +970,20 @@ def restore(pending, home, side, *, inject=False):
         workflow.set_role(entry, side)
         if inject:
             checkpoint('native_role')
+    for entry in (pending.get('discovery_manifests', []) if side == 'after' else reversed(pending.get('discovery_manifests', []))):
+        path = Path(entry['root']) / entry['relative']
+        c.parents_safe(Path(entry['root']), path)
+        actual = c.read_text(path, 'recovery', missing=True)
+        if actual not in (entry['before'], entry['after']):
+            c.fail('recovery.conflict', 'Discovery manifest changed immediately before replacement.', 8, path=str(path))
+        wanted = entry[side]
+        if wanted is None:
+            if actual is not None:
+                path.unlink()
+        else:
+            c.atomic_text(path, wanted, actual)
+        if inject:
+            checkpoint('discovery_manifest')
     if 'setup' in pending:
         from mask_setup import restore_journal
         restore_journal(pending, side)
@@ -781,8 +1079,9 @@ def execute(planned, home, output, *, pending=None):
     if not journaled:
         c.atomic_text(home / 'pending.json', c.text_json(pending), None)
     checkpoint('intent')
+    project_artifacts = []
     try:
-        restore(pending, home, 'after', inject=True)
+        restore(pending, home, 'after', inject=True, project_artifacts=project_artifacts)
         clear_pending(home, pending)
         output.update(changed=planned['would_change'], transaction='committed')
         for action in output['actions']:
@@ -797,12 +1096,14 @@ def execute(planned, home, output, *, pending=None):
                     if (entry['root'], row['path']) in removed:
                         row.update(state='removed')
         for outcome in output['data'].get('outcomes', []):
-            if outcome['status'] not in ('selected', 'overridden'):
+            if outcome['status'] not in ('selected', 'overridden') or outcome.get('discovery') in PROJECT_DISCOVERY_LIMITS:
                 continue
             record = c.consumer_records(pending['after_state']).get(outcome['root'], {})
             relative = adapters.relative(outcome['agent'], outcome['scope'], outcome['skill'])
             owned = record.get('links', {}).get(relative)
             if owned is not None and link_value(Path(outcome['root']) / relative) == dict(type='symlink', link_text=owned['link_text']):
+                if outcome.get('discovery') == 'pending':
+                    outcome['discovery'] = 'configured'
                 outcome['deployed'] = True
                 outcome['target_verified'] = True
                 if outcome['status'] == 'selected':
@@ -815,13 +1116,17 @@ def execute(planned, home, output, *, pending=None):
             restore(pending, home, 'before')
             clear_pending(home, pending, 'before')
             residual = [path for path in pending['directories'] if c.kind(Path(path)) != 'missing']
+            residual.extend(path for item in project_artifacts for path in item.get('retained_directories', []))
+            artifacts = [item['path'] for item in project_artifacts if item.get('created')]
             repaired = retained_link_repairs(pending)
-            output.update(changed=bool(residual or repaired), transaction='rolled_back')
+            output.update(changed=bool(residual or repaired or artifacts), transaction='rolled_back')
             output['data']['retained_directories'] = residual
+            if artifacts:
+                output['data']['retained_project_artifacts'] = artifacts
             if repaired:
                 output['data']['retained_link_repairs'] = repaired
             for action in output['actions']:
-                action['status'] = 'applied' if action.get('path') in repaired else 'rolled_back'
+                action['status'] = 'applied' if action.get('path') in repaired or action.get('path') in artifacts else 'rolled_back'
         except (Exception, KeyboardInterrupt) as rollback_error:
             output.update(changed=True, transaction='partial')
             for action in output['actions']:
@@ -871,6 +1176,9 @@ def recover(home, output, mode):
         repaired = retained_link_repairs(pending)
         if repaired:
             output['data']['retained_link_repairs'] = repaired
+        artifacts = retained_project_artifacts(pending, home)
+        if artifacts:
+            output['data']['retained_project_artifacts'] = artifacts
 
 
 def adopt(config, state, root, identifier, target, expected_source, output, home, guard=None):
@@ -918,6 +1226,7 @@ def adopt(config, state, root, identifier, target, expected_source, output, home
         if link_value(leaf) != current:
             c.fail('target.drift', 'Link changed before adoption.', 4)
         after = copy.deepcopy(state)
-        c.consumer_records(after)[str(root)]['links'][relative] = dict(wanted, link_text=current['link_text'])
+        consumer = c.consumer_records(after)[str(root)]
+        consumer['links'][relative] = dict(wanted, link_text=current['link_text'])
         c.save_state(home, state, after)
         output.update(changed=True, transaction='committed')
