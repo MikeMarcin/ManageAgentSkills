@@ -36,7 +36,7 @@ def passive_frontmatter(text):
             nested = None
             if key.casefold() in active:
                 c.fail('skill.activation_unsupported', 'Plain skills cannot grant tools or define hook, MCP or plugin activation.', 4)
-            if key not in {'name', 'description', 'license', 'compatibility', 'metadata'}:
+            if key not in {'name', 'description', 'license', 'compatibility', 'metadata', 'disable-model-invocation'}:
                 c.fail('skill.metadata_unsupported', 'Unsupported plain-skill frontmatter field.', 4, field=key)
             if key in seen:
                 c.fail('skill.invalid', 'Duplicate frontmatter field.', 4, field=key)
@@ -53,6 +53,10 @@ def passive_frontmatter(text):
         value = value.strip()
         if not value or value[0] in '|>!&*[{':
             c.fail('skill.metadata_unsupported', 'Plain frontmatter values require single-line scalars.', 4)
+        if indent is None and key == 'disable-model-invocation':
+            if value not in ('true', 'false'):
+                c.fail('skill.metadata_unsupported', 'disable-model-invocation must be a plain boolean scalar (true or false).', 4, field=key)
+            continue
         if value.startswith('"'):
             try:
                 if not isinstance(json.loads(value), str):
