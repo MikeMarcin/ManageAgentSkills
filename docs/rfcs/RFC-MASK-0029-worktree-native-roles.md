@@ -70,4 +70,6 @@ The host adapter owns its paths and hook protocol. MASK owns preparation and rec
 - **RFC-MASK-0029-AC04** — Then create a disposable **desktop-managed** worktree with the Local Environment selected. Verify its project-owned setup step, completed MASK registration and filesystem check, and a successful native probe in its **first** thread. Record the observed order. If desktop loads roles too early, qualify the prepared-checkout recovery separately and leave first-thread support open for that build.
 - **RFC-MASK-0029-AC05** — Exercise Claude and Antigravity through their own project and personal role paths, hook responses and launch entry points. A Codex selector failure must not block either host’s valid named dispatch. Use the actual AgentSkills preflight with the candidate MASK CLI, record the companion revision, and distinguish fixture results from live host observations. Runtime claims require evidence from the named host.
 
-The implementation and acceptance record is [MASK-0159](../issues/30-in-progress/MASK-0159-worktree-native-roles.md).
+## Execution record
+
+The implementation and acceptance record is [MASK-0159](../issues/50-blocked/MASK-0159-worktree-native-roles.md).

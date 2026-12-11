@@ -123,7 +123,7 @@ class WorktreeRolesTests(PublicFixture):
         implementer = next(skill for skill in roles if skill['skill'] == 'implement-rfc')['roles']
         self.assertEqual([(row['agent'], row['name'], row['route']['model']) for row in implementer],
                          [('codex', 'rfc-implementer', 'fixture-model')])
-        self.apply('project', 'set-agents', 'implement-rfc', '--project', first, '--agents', 'claude')
+        self.apply('project', 'set-agents', TAP + '/implement-rfc', 'claude', '--project', first)
         profile = ('status', '--project', first, '--check', '--workflow-profile', 'implement-rfc=worker')
         disabled = self.machine(*profile, '--workflow-agent', 'codex')
         self.assertIn('target_disabled', json.dumps(disabled['error']))
