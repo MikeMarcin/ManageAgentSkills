@@ -2,7 +2,7 @@
 schema: "implement-rfc.card.v1"
 id: "MASK-0159"
 title: "Prepare native skill roles before a worktree session starts"
-status: "Ready"
+status: "In Progress"
 rfcs: ["RFC-MASK-0029"]
 depends_on: []
 closeout_for: ["RFC-MASK-0029"]
