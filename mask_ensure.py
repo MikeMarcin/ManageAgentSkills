@@ -9,9 +9,10 @@ from urllib.parse import urlsplit
 import mask_adapters as adapters
 import mask_core as c
 import mask_fs as fs
+import mask_role_reuse as reuse
 
 
-EVENTS = {'manual', 'startup', 'post-checkout', 'post-merge', 'post-rewrite', 'post-commit'}
+EVENTS = {'manual', 'startup', 'worktree-setup', 'post-checkout', 'post-merge', 'post-rewrite', 'post-commit'}
 
 
 def validate_policy(value):
@@ -34,7 +35,7 @@ def validate_policy(value):
     for root, entry in value['approvals'].items():
         if not isinstance(root, str) or not Path(root).is_absolute():
             c.fail('integration.invalid', 'Approval roots must be absolute.')
-        c.fields(entry, ('identity',), ('common_dir', 'common_identity', 'linked_worktrees', 'inactive_branches', 'tracked', 'allow_locked_fetch'), family='integration')
+        c.fields(entry, ('identity',), ('common_dir', 'common_identity', 'linked_worktrees', 'inactive_branches', 'tracked', 'allow_locked_fetch', 'reusable_roles'), family='integration')
         for flag in ('linked_worktrees', 'inactive_branches'):
             if flag in entry and type(entry[flag]) is not bool:
                 c.fail('integration.invalid', 'Approval flags must be booleans.')
@@ -52,6 +53,10 @@ def validate_policy(value):
                 c.validate_directory_identity(entry[field], 'integration')
         if ('common_dir' in entry) != ('common_identity' in entry) or ('common_dir' in entry and (not isinstance(entry['common_dir'], str) or not Path(entry['common_dir']).is_absolute())):
             c.fail('integration.invalid', 'Invalid linked-worktree approval.')
+        if 'reusable_roles' in entry:
+            if not entry.get('linked_worktrees') or 'common_dir' not in entry:
+                c.fail('integration.invalid', 'Reusable role sets require linked-worktree approval.')
+            reuse.validate_approvals(entry['reusable_roles'])
     return value
 
 
@@ -128,6 +133,8 @@ def integration(args, output, home):
         output['data'] = dict(root=str(root), approved=authorized(root, approval), host_load='not_verified',
                               registration_identity=c.digest(record['root_identity']) if record else None,
                               coverage=integrations.inspect_coverage(home, root))
+        output['data'].update(integrations.worktree_setup(home))
+        output['data']['reusable_roles'] = reuse.listed(root, approval, home)
         return
     repository, under, project = getattr(args, 'repository', None), getattr(args, 'under', None), getattr(args, 'project', None)
     if bool(repository) == bool(project) or bool(repository) != bool(under) or repository and (getattr(args, 'linked_worktrees', False) or getattr(args, 'inactive_branches', False)):
@@ -135,6 +142,10 @@ def integration(args, output, home):
     proposal = copy.deepcopy(approval)
     root = None
     selected_approval = None
+    requested = getattr(args, 'reuse_roles', [])
+    bundles = {}
+    if requested and (repository or args.command != 'integration.approve' or not getattr(args, 'linked_worktrees', False)):
+        c.fail('invocation.invalid', '--reuse-roles requires integration approve --project PATH --linked-worktrees.', 2)
     if getattr(args, 'allow_locked_fetch', None) is not None and (repository or args.command != 'integration.approve'):
         c.fail('invocation.invalid', 'Locked-fetch grants require an explicit project approval.', 2)
     if repository:
@@ -179,6 +190,18 @@ def integration(args, output, home):
             entry['allow_locked_fetch'] = previous['allow_locked_fetch']
         if previous.get('identity') == entry['identity'] and 'tracked' in previous:
             entry['tracked'] = previous['tracked']
+        if (entry['linked_worktrees'] and previous.get('identity') == entry['identity']
+                and previous.get('common_identity') == entry.get('common_identity') and 'reusable_roles' in previous):
+            entry['reusable_roles'] = previous['reusable_roles']
+        if requested:
+            state = c.state(c.read_json(home / 'state.json', 'state', default=c.empty_state()))
+            try:
+                bundles = reuse.observe(root, requested, state, home)
+            except c.MaskError as error:
+                if getattr(args, 'expect_plan_hash', None) is not None:
+                    c.fail('plan.stale', 'Reusable source roles changed; inspect a new preview.', 4, cause=error.as_dict())
+                raise
+            entry['reusable_roles'] = entry.get('reusable_roles', {}) | {coordinate: c.digest(bundle) for coordinate, bundle in bundles.items()}
         proposal['approvals'][str(root)] = entry
         selected_approval = entry
     elif root is not None:
@@ -189,13 +212,23 @@ def integration(args, output, home):
     if getattr(args, 'expect_plan_hash', plan_hash) != plan_hash:
         c.fail('plan.stale', 'Integration approval changed; inspect a new preview.', 4)
     output['data'] = dict(root=str(root) if root is not None else None, plan_hash=plan_hash, approval=selected_approval)
-    output['would_change'] = proposal != approval
-    if proposal != approval:
+    if requested:
+        output['data']['reusable_roles'] = [dict(coordinate=key, source_root=str(root), common_dir=selected_approval['common_dir'], **reuse.public(value))
+                                            for key, value in bundles.items()]
+        if not output['dry_run'] and getattr(args, 'expect_plan_hash', None) is None:
+            c.fail('confirmation.required', 'Preview reusable roles with --dry-run, then review the exact plan with --approve-plan HASH.', 4)
+    needs_cache = any(c.kind(reuse.location(home, c.digest(bundle))) == 'missing' for bundle in bundles.values())
+    output['would_change'] = proposal != approval or needs_cache
+    if output['would_change']:
         output['actions'] = [dict(kind=args.command, status='planned', path=str(home / 'integration.json'))]
         if not output['dry_run']:
             before = c.read_text(home / 'integration.json', 'integration', missing=True)
             if policy(home) != approval:
                 c.fail('plan.stale', 'Integration policy changed.', 4)
+            if bundles:
+                if reuse.observe(root, requested, state, home) != bundles:
+                    c.fail('plan.stale', 'Source role files or inputs changed since observation.', 4)
+                reuse.save(home, bundles)
             c.atomic_text(home / 'integration.json', c.text_json(proposal), before)
             output.update(changed=True, transaction='committed')
 
@@ -309,10 +342,25 @@ def ensure(args, output, home):
         fresh['intent']['controls'] = dict(workspaces=observations, policy_before=policy_text, policy_after=policy_text)
         return fresh
 
-    planned = fs.plan(config, state, roots, register=register, home=home, user_root=user_root, operation=operation, inactive=inactive, repair_roles=repair, workflow_profiles=workflow_profiles)
+    def make_plan(staged=None):
+        return fs.plan(config, state, roots, register=register, home=home, user_root=user_root, operation=operation, inactive=inactive,
+                       staged_roles=staged, repair_roles=repair, workflow_profiles=workflow_profiles)
+
+    planned = make_plan()
+    reused = []
+    if (event == 'worktree-setup' or event.startswith('post-')) and not getattr(args, 'check', False) and not planned['blockers']:
+        active = [project for project in projects if str(project) not in inactive]
+        planned, reused = reuse.replan(planned, approval, home, active, make_plan)
     policy_before = c.read_text(home / 'integration.json', 'integration', missing=True)
     policy_after = c.text_json(proposed_approval) if proposed_approval != approval else policy_before
     planned['intent']['controls'] = dict(workspaces=observations, policy_before=policy_before, policy_after=policy_after)
+    if reused:
+        planned['intent']['controls']['reused_roles'] = [entry for entry, _ in reused]
+        for entry, bundle in reused:
+            if entry['before'] != bundle['lock']:
+                path = Path(entry['root']) / workflow_lock(entry['coordinate'])
+                planned['actions'].append(dict(kind='native_role_lock.write', status='planned', path=str(path), skill=bundle['facts']['package']['id']))
+                planned['would_change'] = True
     # Declared setup actions (RFC-MASK-0019 section 5): their frozen identities bind the reviewed plan hash.
     setups = setup.proposals(planned, repair=repair)
     planned['plan_hash'] = c.digest(dict(plan=planned['plan_hash'], controls=planned['intent']['controls'], **(dict(setup=[row['fingerprint'] for row in setups if 'fingerprint' in row]) if setups else {})))
@@ -321,6 +369,8 @@ def ensure(args, output, home):
         planned['would_change'] = True
     fs.public_plan(planned, output)
     output['data'].update(readiness='blocked', host_load='not_verified', event=event, network='none', approval='not_approved' if unauthorized else 'approved', repair=repair)
+    if reused:
+        output['data']['reused_roles'] = [dict(root=entry['root'], coordinate=entry['coordinate'], digest=entry['digest']) for entry, _ in reused]
     # A reviewed guard binds this exact frozen plan (links, controls and setup identities) in every mode, whether or not consent is needed.
     fs.ensure_applicable(planned, getattr(args, 'expect_plan_hash', None))
     if unauthorized and planned['would_change'] and not repair:
@@ -489,13 +539,26 @@ def inactive_branch(root, record, entry, observation):
     return text is not None and c.digest(c.selection_manifest(c.parse_json(text, 'manifest'))) == tracked['manifest_digest']
 
 
+def workflow_lock(coordinate):
+    from mask_workflow import lock_relative
+    return lock_relative(coordinate.split('/')[1])
+
+
 def validate_controls(pending, home):
     if pending['operation'] not in ('ensure', 'ensure.deactivate') or pending['manifests'] or pending.get('files') or 'git' in pending or 'launcher' in pending:
         c.fail('recovery.conflict', 'Invalid readiness journal operation.', 8)
     controls = pending['controls']
-    c.fields(controls, ('workspaces', 'policy_before', 'policy_after'), family='recovery')
+    c.fields(controls, ('workspaces', 'policy_before', 'policy_after'), ('reused_roles',), family='recovery')
     if not isinstance(controls['workspaces'], list):
         c.fail('recovery.conflict', 'Invalid readiness observations.', 8)
+    if 'reused_roles' in controls and (not isinstance(controls['reused_roles'], list) or not controls['reused_roles']):
+        c.fail('recovery.conflict', 'Invalid readiness role reuse journal.', 8)
+    for entry in controls.get('reused_roles', []):
+        c.fields(entry, ('root', 'donor', 'coordinate', 'digest', 'before'), family='recovery', versions=())
+        if (not isinstance(entry['root'], str) or entry['root'] not in pending['after_state']['projects']
+                or not isinstance(entry['donor'], str) or not isinstance(entry['coordinate'], str)):
+            c.fail('recovery.conflict', 'Invalid reusable role journal binding.', 8)
+        reuse.validate_approvals({entry['coordinate']: entry['digest']})
     roots = []
     for observation in controls['workspaces']:
         c.fields(observation, ('root', 'identity', 'head', 'git_dir', 'git_identity', 'index', 'unsafe', 'manifest'), ('scope', 'lock'), family='recovery')
@@ -544,6 +607,12 @@ def restore_controls(pending, home, side):
     controls = pending['controls']
     if controls['policy_before'] != controls['policy_after']:
         c.atomic_text(home / 'integration.json', controls['policy_' + side], c.read_text(home / 'integration.json', 'integration'))
+
+
+def check_reused_roles(pending, home):
+    if not pending.get('controls', {}).get('reused_roles'):
+        return []
+    return list(reuse.pending_sets(pending, policy(home), home))
 
 
 def forget(args, output, home):

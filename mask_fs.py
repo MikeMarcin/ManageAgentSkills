@@ -186,7 +186,7 @@ def manifest_ancestors(root, relative):
     return result
 
 
-def plan(config, state, roots, *, proposals=None, register=(), unregister=(), keep_links=False, operation='apply', home=None, user_root=None, register_only=False, inactive=(), lock_proposals=None, dev_proposals=None, payload_views=None, selection_policy=None, staged_roles=None, repair_roles=False, repair_links=False, workflow_profiles=None, retire_files=None, profile_proposals=None):
+def plan(config, state, roots, *, proposals=None, register=(), unregister=(), keep_links=False, operation='apply', home=None, user_root=None, register_only=False, inactive=(), lock_proposals=None, dev_proposals=None, payload_views=None, selection_policy=None, staged_roles=None, repair_roles=False, repair_links=False, workflow_profiles=None, workflow_agent=None, retire_files=None, profile_proposals=None):
     """One observational plan; every owned link text names a store payload or an explicit dev link.
 
     """
@@ -333,7 +333,7 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
                         if payload is not None:
                             package_views[str(location)] = targets[link['skill']]
                     coordinates[link['skill']] = resolve.coordinate(link['resolution'])
-            roles = workflow.requirements(root, scope, record, bindings, targets, coordinates=coordinates, staged=(staged_roles or {}).get(key), repair=repair_roles, profiles=workflow_profiles)
+            roles = workflow.requirements(root, scope, record, bindings, targets, coordinates=coordinates, staged=(staged_roles or {}).get(key), repair=repair_roles, profiles=workflow_profiles, profile_agent=workflow_agent)
             from mask_repair import retired_files as plan_retired
             retired = plan_retired(root, roles['reports'], repair_roles if retire_files is None else retire_files)
             retired_files.extend(retired)
@@ -561,6 +561,11 @@ def required_directories(intent):
                 if c.kind(parent) == 'missing':
                     directories.add(str(parent))
     directories.update(workflow.role_directories(intent))
+    from mask_ensure import workflow_lock
+    for entry in intent.get('controls', {}).get('reused_roles', []):
+        path = Path(entry['root']) / workflow_lock(entry['coordinate'])
+        directories.update(str(parent) for parent in (path.parent, path.parent.parent, path.parent.parent.parent)
+                           if c.kind(parent) == 'missing')
     return sorted(directories)
 
 
@@ -734,6 +739,11 @@ def validate_pending(pending, home):
         for _, _, rel in adapters.manifest_paths(c.consumer_scope(selected_state, key)):
             allowed_directories.update(str(parent) for parent in manifest_ancestors(key, rel))
         allowed_directories.update(workflow.allowed_directories(key, c.consumer_scope(selected_state, key)))
+        from mask_ensure import workflow_lock
+        for entry in pending.get('controls', {}).get('reused_roles', []):
+            if entry['root'] == key:
+                path = Path(key) / workflow_lock(entry['coordinate'])
+                allowed_directories.update(str(parent) for parent in (path.parent, path.parent.parent, path.parent.parent.parent))
     if not isinstance(pending['directories'], list) or not set(pending['directories']) <= allowed_directories:
         c.fail('recovery.conflict', 'Unsafe pending directory intent.', 8)
     link_keys = set()
@@ -814,8 +824,9 @@ def check_current(pending, home, *, side='after'):
         pinned.check_observations(pending, home)
         pinned.verify_transition(pending, home)
     if 'controls' in pending:
-        from mask_ensure import check_controls
+        from mask_ensure import check_controls, check_reused_roles
         check_controls(pending, home)
+        check_reused_roles(pending, home)
     if 'launcher' in pending:
         from mask_install import check_launcher
         check_launcher(pending)
@@ -987,6 +998,12 @@ def restore(pending, home, side, *, inject=False, project_artifacts=None):
     if 'setup' in pending:
         from mask_setup import restore_journal
         restore_journal(pending, side)
+        if inject:
+            checkpoint('native_role_lock')
+    if pending.get('controls', {}).get('reused_roles'):
+        from mask_ensure import check_reused_roles
+        from mask_role_reuse import restore_pending
+        restore_pending(check_reused_roles(pending, home), side)
         if inject:
             checkpoint('native_role_lock')
     from mask_repair import restore_retired

@@ -77,7 +77,7 @@ COMMANDS = {
     'pin': (True, False, [('id', 'optional')] + SCOPES),
     'unpin': (True, False, [('id', 'optional')] + SCOPES),
     'repair': (True, True, SCOPES + OFFLINE),
-    'status': (False, False, SCOPES + [('check', 'flag'), ('workflow-profile', 'repeat')]),
+    'status': (False, False, SCOPES + [('check', 'flag'), ('workflow-profile', 'repeat'), ('workflow-agent', 'value')]),
     'integration.run': (True, True, SINGLE + [('event', 'value'), ('check', 'flag'), ('offline', 'flag'), ('workflow-profile', 'repeat')]),
 }
 # Advanced operations retain their validated engines but live under the right object.
@@ -151,7 +151,7 @@ HELP = {
     'bundle.uninstall': ('Remove only the named frozen local contribution, without fetching a source definition. Preserve manual, overlapping, held and locally modified skills and their exact locks; unchanged exclusive members are removed. An absent contribution is a no-op.', 'mask bundle uninstall agentskills/rfc --dry-run\nmask bundle uninstall agentskills/rfc --approve-plan HASH'),
     'bundle.upgrade': ('Review the latest definition and newer unheld member versions together. Preserve manual/overlapping membership, exact selectors, holds and local edits; incompatible constraints refuse before changes. Live execution fetches approved member taps; previews and approved plans use cached revisions.', 'mask bundle upgrade agentskills/rfc --dry-run\nmask bundle upgrade agentskills/rfc --approve-plan HASH'),
     'cleanup': ('Preview and delete verified unused MASK storage and disposable backups. Referenced content, active locks, recovery data and unknown files are preserved.', 'mask cleanup --dry-run\nmask cleanup --approve-plan HASH'),
-    'integration.run': ('Run an approved startup readiness event. This entrypoint never grants consent or runs package setup.', None),
+    'integration.run': ('Run approved readiness. Worktree setup is synchronous and offline, including when Git hooks are disabled.', 'mask integration run --event worktree-setup --offline --json'),
 }
 
 
@@ -398,6 +398,9 @@ def dispatch(args, output, leaves):
                 args.command = 'user.unregister' if getattr(args, 'user', False) else 'project.unregister'
             else:
                 args.command = RENAMES.get(public, public)
+            if public == 'integration.run' and args.event == 'worktree-setup':
+                import mask_integration
+                return mask_integration.prepare_worktree(args, output, home, lambda: mask.dispatch(args, output, leaves))
             if public == 'upgrade':
                 ids = getattr(args, 'ids', [])
                 if ids:
@@ -474,6 +477,8 @@ def capabilities(output, leaves, mask):
                          adapter_contracts=mask.adapters.capabilities(), python_minimum='3.11', program_root=str(mask.PROGRAM_ROOT),
                          workflow=dict(readiness='workflow_readiness_v1', requirement_profiles='workflow_requirement_profiles_v1',
                                        profile_selection='status --check --workflow-profile SKILL=PROFILE', scope_contracts=['project','user'],
+                                       worktree_setup=dict(event='worktree-setup', offline=True, reusable_roles=True),
+                                       profile_agent_selection='--workflow-agent',
                                        setup_request_scope=True, native_roles=True, staged_setup=True, repair_with_backups=True,
                                        setup_entrypoints=['register','install','repair','upgrade','bundle.install','bundle.upgrade','bundle.uninstall'], paths=mask.workflow.paths(),
                                        retired_paths=True, compatible_locks=True, entrypoints=['register','install','uninstall','repair','upgrade','status','launch','bundle.install','bundle.upgrade','bundle.uninstall'], host_load='not_verified'))
