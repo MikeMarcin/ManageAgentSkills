@@ -2,7 +2,7 @@
 schema: "implement-rfc.card.v1"
 id: "MASK-0147"
 title: "Decide how upgrade treats a committed lock that is ahead of the tap cache"
-status: "Ready"
+status: "In Progress"
 rfcs: []
 depends_on: ["MASK-0146"]
 metadata: {"requested":"2026-10-25","origin":"MASK-0146"}
