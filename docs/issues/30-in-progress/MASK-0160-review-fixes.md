@@ -6,6 +6,7 @@ status: "In Progress"
 rfcs: []
 depends_on: []
 priority: "P1"
+metadata: {"milestone_plan":{"id":"review-fixes","path":"docs/rfcs/plans/review-fixes/milestone-plan.json"}}
 ---
 
 # Correct the local CLI findings from the December 12 review

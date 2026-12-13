@@ -5,7 +5,7 @@ title: "Decide how upgrade treats a committed lock that is ahead of the tap cach
 status: "In Progress"
 rfcs: []
 depends_on: ["MASK-0146"]
-metadata: {"requested":"2026-10-25","origin":"MASK-0146"}
+metadata: {"requested":"2026-10-25","origin":"MASK-0146","milestone_plan":{"id":"review-fixes","path":"docs/rfcs/plans/review-fixes/milestone-plan.json"}}
 ---
 
 # Committed lock ahead of the tap cache
