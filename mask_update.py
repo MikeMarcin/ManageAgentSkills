@@ -286,7 +286,8 @@ def dispatch(args, output, home, *, impact=False):
                         if error:
                             raise error
             proposal = r.resolve_candidate(declaration, config, home, previous, refresh=bool(chosen), skills=chosen,
-                                           allow_ref_rebind=getattr(args, 'allow_ref_rebind', False), payload_views=payload_views, ref_facts=ref_facts)
+                                           allow_ref_rebind=getattr(args, 'allow_ref_rebind', False), payload_views=payload_views,
+                                           ref_facts=ref_facts, warnings=output['warnings'])
         except c.MaskError as error:
             bundle_failure = bool(item['declaration'].get('bundle_state', {}).get('bundles')) and error.code.startswith(('bundle.', 'source.', 'skill.', 'lock.resolution_required'))
             if (bundle_failure and scoped) or (not bundle_failure and (error.code != 'lock.resolution_required' or fetching)):

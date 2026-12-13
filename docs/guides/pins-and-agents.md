@@ -9,6 +9,9 @@ the hold without upgrading immediately. `--all` replaces SKILL and selects all
 skills in the current checkout; add `--user` to operate on personal skills instead.
 The hold is declarative (`pinned: true`) and preserves the existing version selector.
 Upgrade keeps that locked version while still restoring links and required setup.
+If a held skill uses a branch or tag, the lock is the record of which commit to
+keep. Restore the matching `.mask.lock.json` from version control or backup if it
+is lost. MASK refuses with `lock.missing` instead of picking the current tip.
 
 ## Pinned updates and development links
 

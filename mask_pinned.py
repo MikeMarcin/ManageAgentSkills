@@ -174,20 +174,26 @@ def file_path(entry, home):
 
 
 def verify_artifacts(state, selected, home):
-    import mask_store as store
     seen = set()
     for root, record in c.consumer_records(state).items():
-        if root not in selected or not is_pinned(record):
+        if root in selected:
+            verify_record(record, home, seen)
+
+
+def verify_record(record, home, seen):
+    """Share successful immutable checks across roots, keeping failures local."""
+    import mask_store as store
+    if not is_pinned(record):
+        return
+    for link in record['links'].values():
+        if 'dev' in link:
+            observe_dev(link['dev'], c.config(c.read_json(home / 'config.json')))
             continue
-        for link in record['links'].values():
-            if 'dev' in link:
-                observe_dev(link['dev'], c.config(c.read_json(home / 'config.json')))
-                continue
-            row = link['resolution']
-            key = (row['payload_digest'], row['id'], row['metadata_digest'], row.get('provenance_digest'))
-            if key not in seen:
-                store.verify(home, row)
-                seen.add(key)
+        row = link['resolution']
+        key = (row['payload_digest'], row['id'], row['metadata_digest'], row.get('provenance_digest'))
+        if key not in seen:
+            store.verify(home, row)
+            seen.add(key)
 
 
 def validate_files(pending, home):
@@ -226,7 +232,7 @@ def validate_files(pending, home):
             parsed = r.lock(value) if entry['role'].endswith('_lock') else c.selection_manifest(value)
             if side == 'before' and entry['role'].endswith('_lock'):
                 declaration = c.selection_manifest(r.parse(observed['manifest'], 'manifest'))
-                validate_live_lock(parsed, declaration, pending)
+                validate_live_lock(parsed, declaration, pending, entry['root'])
             if side == 'after' and record is not None:
                 expected = record.get('last_lock') if entry['role'].endswith('_lock') else record['last_manifest']
                 if parsed != expected:
@@ -310,7 +316,8 @@ def unrelated_upgrade_head(pending, root, expected, actual):
     return not changed
 
 
-def check_observations(pending, home):
+def check_observations(pending, home, *, affected=None):
+    """Check all roots at transaction boundaries and the affected root just before each write."""
     import mask_ensure as readiness
     from mask_setup import frozen_publication, check_frozen_inputs
     frozen = frozen_publication(pending)
@@ -331,6 +338,8 @@ def check_observations(pending, home):
     if c.read_text(home / 'config.json', missing=True) not in (pending['pinned']['config_text'], config_after) or c.read_text(home / 'integration.json', missing=True) not in (pending['pinned']['policy_text'], pending.get('controls', {}).get('policy_after', pending['pinned']['policy_text'])):
         c.fail('recovery.conflict', 'Pinned configuration or authority changed.', 8)
     for expected in observations:
+        if affected is not None and expected['root'] != affected:
+            continue
         root = Path(expected['root'])
         if not root.is_dir() or root.resolve() != root:
             c.fail('recovery.conflict', 'Pinned consumer root changed.', 8)
@@ -395,7 +404,7 @@ def validate_observations(pending, home):
                     if not creation or pending['operation'] not in ('install', 'ensure', 'profile.subscribe'):
                         c.fail('recovery.conflict', 'An absent lock requires a typed installation transition.', 8)
                 else:
-                    validate_live_lock(r.parse(item['lock'], 'lock'), declaration, pending)
+                    validate_live_lock(r.parse(item['lock'], 'lock'), declaration, pending, item['root'])
                 r.approved(declaration, pending['config'])
     except c.MaskError as error:
         c.fail('recovery.conflict', 'Pinned journal controls or source authority are inconsistent.', 8, cause=error.as_dict())
@@ -559,9 +568,17 @@ def merge_preparation(output, *, completed):
             output['transaction'] = 'committed' if completed else 'not_started'
 
 
-def validate_live_lock(value, declaration, pending):
-    """Only explicit upgrade can repair a stale, separately approved disk lock."""
+def validate_live_lock(value, declaration, pending, root):
+    """An additive repair must reproduce the exact before rows on the after side."""
     import mask_sources as sources
+    if pending['operation'] == 'ensure':
+        locked = r.restore_base(value, declaration)
+        if locked['selection_digest'] != r.selection_digest(declaration):
+            record = c.consumer_records(pending['after_state'])[root]
+            after = {r.coordinate(row): row for row in record['last_lock']['packages']}
+            if record['last_manifest'] != declaration or any(after.get(r.coordinate(row)) != row for row in locked['packages']):
+                c.fail('recovery.conflict', 'An additive repair must preserve every locked binding.', 8)
+        return locked
     if pending['operation'] != 'upgrade':
         return r.lock(value, declaration)
     locked = r.lock(value)

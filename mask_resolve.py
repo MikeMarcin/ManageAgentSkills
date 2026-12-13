@@ -273,7 +273,7 @@ def lock(value, declaration=None, *, matching=True):
         declaration = selection(declaration)
         expected = {coordinate(row): row for row in declaration['skills']}
         if matching and (seen != expected.keys() or value['selection_digest'] != selection_digest(declaration)):
-            c.fail('lock.stale', 'Lock does not match the normalized selection; run mask lock explicitly.', 4)
+            c.fail('lock.stale', 'Lock does not match the selection. Restore matching controls or review an explicit upgrade.', 4)
         for row in rows:
             binding = expected.get(coordinate(row))
             if binding is None:
@@ -284,6 +284,37 @@ def lock(value, declaration=None, *, matching=True):
             if not s.same(row['repository'], declaration['sources'][row['source']]['repository']) or chosen is not None and chosen != row['selector']:
                 c.fail('lock.stale', 'Resolved identity or selector differs from the declaration; explicitly refresh the changed binding.', 4)
     return result
+
+
+def restore_base(value, declaration):
+    """Accept a complete lock or prove the declaration only added new bindings."""
+    previous = lock(value)
+    names = {coordinate(row) for row in previous['packages']}
+    if names < {coordinate(row) for row in declaration['skills']}:
+        # Reconstruct the selection covered by the old digest. Never treat a
+        # selector edit, removal or unrelated digest as an additive change.
+        base = dict(declaration, skills=[row for row in declaration['skills'] if coordinate(row) in names])
+        if 'bundle_state' in base:
+            ledger = base['bundle_state']
+            base['bundle_state'] = dict(ledger, manual=[name for name in ledger['manual'] if name in names])
+        if selection_digest(base) != previous['selection_digest']:
+            # A new binding may introduce its tap in the same edit. Remove only
+            # sources used exclusively by additions, then check the digest again.
+            new = {row['source'] for row in declaration['skills']} - {row['source'] for row in base['skills']}
+            base['sources'] = {name: entry for name, entry in base['sources'].items() if name not in new}
+        return lock(previous, base)
+    return lock(previous, declaration)
+
+
+def retained_row(declaration, binding, previous, *, refresh=False):
+    """A held moving selector needs exact evidence, even on first registration."""
+    prior = previous.get(coordinate(binding))
+    if binding.get('pinned'):
+        if prior is None and 'commit' not in (declared_selector(declaration, binding) or {}):
+            c.fail('lock.missing', 'A held skill has no exact version. Restore the matching lock before continuing.',
+                   4, skill=coordinate(binding))
+        return prior
+    return None if refresh else prior
 
 
 def metadata(raw):
@@ -403,7 +434,8 @@ def resolve_binding(home, declaration, binding, entry, payload_views=None, *, re
     return row
 
 
-def resolve_candidate(declaration, config, home, previous=None, *, refresh=False, skills=(), allow_ref_rebind=False, payload_views=None, ref_facts=None):
+def resolve_candidate(declaration, config, home, previous=None, *, refresh=False, skills=(), allow_ref_rebind=False,
+                      payload_views=None, ref_facts=None, warnings=None):
     declaration = selection(declaration)
     entries = approved(declaration, config)
     old = lock(previous) if previous is not None else None
@@ -416,8 +448,8 @@ def resolve_candidate(declaration, config, home, previous=None, *, refresh=False
     for key, binding in bindings.items():
         prior = previous_rows.get(key)
         entry = entries[binding['source']]
-        update = refresh and (not selected or key in selected) and not binding.get('pinned', False)
-        if prior is not None and not update:
+        retained = retained_row(declaration, binding, previous_rows, refresh=refresh and (not selected or key in selected))
+        if retained is not None:
             chosen = declared_selector(declaration, binding)
             if not s.same(prior['repository'], entry['repository']) or chosen is not None and chosen != prior['selector']:
                 c.fail('lock.stale', 'Changed binding requires an explicit selected --refresh.', 4, skill=key)
@@ -436,9 +468,24 @@ def resolve_candidate(declaration, config, home, previous=None, *, refresh=False
         if prior is not None and s.same(prior['repository'], row['repository']) and prior['selector'] == row['selector'] and prior['commit'] != row['commit']:
             chosen = row['selector']
             root = cached(home, binding['source'], entry)
-            rewritten = 'ref' in chosen and (chosen['ref'].startswith('refs/tags/') or c.git(root, 'merge-base', '--is-ancestor', prior['commit'], row['commit'], optional=True) is None)
-            if rewritten and not allow_ref_rebind:
-                c.fail('lock.ref_rebound', 'Cached tag moved or branch is not proven fast-forward; review and pass --allow-ref-rebind explicitly.', 4, skill=key, before=prior['commit'], after=row['commit'])
+            tag = chosen.get('ref', '').startswith('refs/tags/')
+            rewritten = tag or c.git(root, 'merge-base', '--is-ancestor', prior['commit'], row['commit'], optional=True) is None
+            if rewritten:
+                if tag:
+                    reason, message = 'tag_moved', 'The cached tag changed.'
+                elif c.peeled_commit(root, prior['commit']) != prior['commit']:
+                    reason, message = 'history_missing', 'The locked commit is missing from the tap cache.'
+                elif c.git(root, 'merge-base', '--is-ancestor', row['commit'], prior['commit'], optional=True) is not None:
+                    reason, message = 'cached_ancestor', 'The cached branch is older than the lock. Rebinding would downgrade this skill.'
+                else:
+                    reason, message = 'non_fast_forward', 'The cached branch is not a proven fast-forward.'
+                details = dict(skill=key, before=prior['commit'], after=row['commit'], reason=reason)
+                direction = f"{key} {prior['commit'][:12]} → {row['commit'][:12]}. "
+                if not allow_ref_rebind:
+                    c.fail('lock.ref_rebound', direction + message + ' Run mask tap fetch ' + binding['source'] +
+                           ' and preview again.', 4, **details)
+                if warnings is not None:
+                    warnings.append(dict(code='lock.ref_rebound', message=direction + message, details=details))
             if not rewritten and chosen.get('ref', '').startswith('refs/heads/') and dict(prior, repository=row['repository'], commit=row['commit']) == row:
                 # A branch is an update selector, not a requirement to rewrite identical packages at each repository commit.
                 # Verify the retained commit's own mapping and bytes; a matching new payload cannot attest the old resolution.

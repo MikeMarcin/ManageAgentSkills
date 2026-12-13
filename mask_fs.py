@@ -203,8 +203,11 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
     role_files, workflow_reports, released_roles, retired_files = [], [], [], []
     discovery_manifest_writes, project_materializations = [], []
     outcomes, package_views = [], {}
+    drifted = set()
+    listing = None
     for root in sorted(roots, key=str):
         key = str(root)
+        action_start = len(actions)
         record = c.consumer_records(state).get(key)
         # A registration plans the scope it requests: a root recorded in the other scope refuses target.overlap, never a retarget.
         scope = 'user' if user_root == root else 'project' if key in register else c.consumer_scope(state, root)
@@ -261,6 +264,8 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
                         pinned.observe_dev(dev, config)
                         link['dev'] = dev
                         link['link_text'] = creation_link_text(pinned.target(link, config, home))
+            if operation == 'list':
+                listing = expected
             next_record = dict(root=key, root_identity=binding, mode='pinned', last_manifest=desired,
                                last_manifest_digest=resolve.selection_digest(desired), last_source_revision=None,
                                last_lock=locked, links={})
@@ -410,8 +415,13 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
                 if outcome['status'] == 'selected' and outcome.get('target_verified', False) and owned is not None and link_value(root / relative) == dict(type='symlink', link_text=owned['link_text']):
                     outcome['status'] = 'deployed'
             observations.append(dict(root=key, scope=scope, identity=binding, manifest=desired, manifest_path=str(manifest_path), manifest_bytes=c.digest(before_text.encode()) if before_text is not None else None, leaves=leaves))
+            if operation == 'list':
+                listing = next_record['links']
             c.set_consumer(after, root, None if key in unregister else next_record, scope)
+            if len(actions) != action_start or next_record != record:
+                drifted.add(key)
         except c.MaskError as error:
+            drifted.add(key)
             blockers.append(error.as_dict())
     if after != state:
         actions.append(dict(kind='state.record', status='planned'))
@@ -445,6 +455,11 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
                 users=[entry for entry in observations if entry['scope'] == 'user'], actions=actions, would_change=bool(actions),
                 intent=dict(operation=operation, selected=[str(root) for root in roots], links=links, manifests=[],
                             before_state=state, after_state=after, config=config))
+    if operation == 'list':
+        result['listing'] = listing
+    if operation == 'ensure.check':
+        observed = {row['root'] for row in pinned_controls['workspaces']} if pinned_controls else set()
+        result['drifted_roots'] = sorted(drifted | {str(root) for root in roots if str(root) not in observed})
     if uses_pinned:
         result['intent'].update(files=typed_files, pinned=pinned_controls)
     if workflow_reports:
@@ -796,9 +811,9 @@ def validate_pending(pending, home):
         if not isinstance(text, str) or c.state(c.parse_json(text, 'state')) != expected:
             c.fail('recovery.conflict', 'Pending state text disagrees with intent.', 8)
     if 'fleet' in pending:
-        import mask_rpc
+        import mask_fleet_journal
         try:
-            mask_rpc.validate_journal(pending)
+            mask_fleet_journal.validate_journal(pending)
             if 'contribution' in pending['fleet']['before']:
                 selection.validate_after_links(pending, home, selection.read_policy(home)[0])
         except c.MaskError as error:
@@ -816,8 +831,8 @@ def check_current(pending, home, *, side='after'):
     """Preflight every recoverable before/after state before any recovery effect."""
     validate_pending(pending, home)
     if 'fleet' in pending:
-        import mask_rpc
-        mask_rpc.check_journal(home, pending)
+        import mask_fleet_journal
+        mask_fleet_journal.check_journal(home, pending)
     if 'development' in pending:
         pinned.check_development(pending, side=side)
     if 'pinned' in pending:
@@ -947,7 +962,7 @@ def restore(pending, home, side, *, inject=False, project_artifacts=None):
         if 'development' in pending:
             pinned.check_development(pending, side=side)
         if 'pinned' in pending:
-            pinned.check_observations(pending, home)
+            pinned.check_observations(pending, home, affected=entry['root'])
             pinned.verify_transition(pending, home, entry)
         if 'controls' in pending:
             from mask_ensure import check_controls
@@ -964,7 +979,8 @@ def restore(pending, home, side, *, inject=False, project_artifacts=None):
         if inject:
             checkpoint('manifest')
     for entry in pending.get('files', []):
-        pinned.check_observations(pending, home)
+        affected = entry['root'] if entry['role'] not in ('selection_policy', 'machine_config') else None
+        pinned.check_observations(pending, home, affected=affected)
         path = pinned.file_path(entry, home)
         actual = c.read_text(path, missing=True)
         if actual not in (entry['before'], entry['after']):
@@ -1038,8 +1054,8 @@ def restore(pending, home, side, *, inject=False, project_artifacts=None):
     if inject:
         checkpoint('state')
     if 'fleet' in pending:
-        import mask_rpc
-        mask_rpc.restore_journal(home, pending, side)
+        import mask_fleet_journal
+        mask_fleet_journal.restore_journal(home, pending, side)
         if inject:
             checkpoint('fleet-receipt')
 
@@ -1056,8 +1072,8 @@ def check_final_controls(pending, home, side):
 def clear_pending(home, pending, side='after'):
     check_final_controls(pending, home, side)
     if 'fleet' in pending:
-        import mask_rpc
-        if mask_rpc.check_journal(home, pending) != mask_rpc.journal_record(pending, side):
+        import mask_fleet_journal
+        if mask_fleet_journal.check_journal(home, pending) != mask_fleet_journal.journal_record(pending, side):
             c.fail('recovery.conflict', 'Fleet receipt is not committed for the recovered side.', 8)
     path = home / 'pending.json'
     if c.read_json(path, 'recovery') != pending:

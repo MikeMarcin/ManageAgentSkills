@@ -244,12 +244,25 @@ class RepositoryGroups(PublicFixture):
         run = self.raw('upgrade', '--independent', '--json')
         self.assertEqual(run.returncode, 2)
         self.assertEqual(json.loads(run.stdout)['error']['code'], 'invocation.invalid')
-        result = self.machine('upgrade', '--all', '--independent', '--commit')
+        trace = self.base / 'independent.trace'
+        fixed = '2026-10-01T11:10:00-07:00'
+        result = self.machine('upgrade', '--all', '--independent', '--commit',
+                              env=dict(GIT_TRACE2_EVENT=str(trace), GIT_AUTHOR_DATE=fixed, GIT_COMMITTER_DATE=fixed))
         self.assertNotIn('groups', result['data'])
         statuses = {row['root']: row['status'] for row in result['data']['commits']}
         self.assertEqual(statuses[str(self.feature)], 'committed')
         self.assertEqual(statuses[str(self.same)], 'committed')
-        self.assertNotEqual(self.head(self.same), self.head(self.project))
+        # Independent commits can have identical Git objects, even across repositories.
+        starts = [event['argv'] for line in trace.read_bytes().splitlines()
+                  if (event := json.loads(line))['event'] == 'start']
+        committed = [Path(argv[argv.index('-C') + 1]) for argv in starts if '-C' in argv and 'commit' in argv]
+        for root in (self.project, self.same, self.feature):
+            row = self.commit_row(result, root)
+            self.assertEqual(committed.count(root), 1)
+            self.assertNotIn('propagation', row)
+            self.assertEqual(self.head(root, 'HEAD^'), self.base_head)
+            self.assertEqual(row['commit'], self.head(root))
+            self.assertEqual(self.git(root, 'show', 'HEAD:.mask.lock.json'), (root / '.mask.lock.json').read_text().strip())
         self.assertEqual(statuses[str(self.detached)], 'blocked')
 
     def test_without_commit_members_adopt_identical_controls_and_ambiguity_blocks(self):

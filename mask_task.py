@@ -127,6 +127,36 @@ def resolve_row(home, declaration, binding, entry, config, args, output, payload
     return r.resolve_binding(home, declaration, binding, entry, payload_views)
 
 
+def complete_lock(args, output, home, root, scope, config, proposal, previous, views, *, refresh=(), canonicalize=False):
+    """Retain exact rows across ordinary edits, bundle expansion and restoration."""
+    entries = r.approved(proposal, config)
+    prior = {r.coordinate(row): row for row in previous['packages']} if previous else {}
+    rows = []
+    for binding in proposal['skills']:
+        row = r.retained_row(proposal, binding, prior, refresh=r.coordinate(binding) in refresh)
+        if row is None:
+            row = resolve_row(home, proposal, binding, entries[binding['source']], config, args, output,
+                              views, root if scope == 'project' else None)
+        elif canonicalize:
+            row = dict(row, repository=sources.repository(row['repository']))
+        rows.append(row)
+    return r.lock(dict(schema_version=1, resolver='mask-lock-v1', selection_digest=r.selection_digest(proposal),
+                       packages=rows), proposal)
+
+
+def require_controls(record, declaration, previous):
+    """An enrollment may start empty. A registered consumer cannot silently restart."""
+    if record and declaration is None:
+        c.fail('manifest.missing', 'Restore the registered declaration before changing this scope.', 4, root=record['root'])
+    if record and previous is None:
+        known = {r.coordinate(row) for row in record['last_lock']['packages']}
+        missing = [r.coordinate(row) for row in declaration['skills'] if r.coordinate(row) in known
+                   and 'commit' not in (r.declared_selector(declaration, row) or {})]
+        if missing:
+            c.fail('lock.missing', 'Restore the missing lock before changing installed versions.', 4,
+                   root=record['root'], skills=missing)
+
+
 def v2_proposal(args, declaration, config, requested, output, root, scope, home, record):
     """Retain unrelated exact resolutions, sources, conditions and overrides; resolve only new bindings."""
     installing = args.command == 'install'
@@ -134,11 +164,11 @@ def v2_proposal(args, declaration, config, requested, output, root, scope, home,
         c.fail('dev_link.active', 'Return to pins explicitly before ordinary task operations.', 4)
     lock_value = r.read_model(r.lock_path(root, scope, home), 'lock', missing=True)[0]
     previous = r.lock(lock_value, declaration) if lock_value is not None else None
-    prior_rows = {r.coordinate(row): row for row in previous['packages']} if previous else {}
+    require_controls(record, declaration, previous)
     proposal = copy.deepcopy(declaration)
     ledger = proposal.get('bundle_state')
     agents = sorted(set(r.agents(args.agent))) if installing and getattr(args, 'agent', None) else None
-    changed, unchanged, new = [], [], set()
+    changed, unchanged = [], []
     for alias, identifier in requested:
         if alias is None and installing:
             alias = choose_source(identifier, proposal, config, home, args, output, root if scope == 'project' else None)
@@ -167,7 +197,6 @@ def v2_proposal(args, declaration, config, requested, output, root, scope, home,
             proposal['skills'].append(binding)
             if ledger is not None:
                 ledger['manual'].append(coordinate)
-            new.add(coordinate)
             changed.append(coordinate)
         elif present is None:
             unchanged.append(coordinate)
@@ -182,19 +211,10 @@ def v2_proposal(args, declaration, config, requested, output, root, scope, home,
     if changed:  # The declaration and lock are written anyway, so they take the canonical spelling (RFC-MASK-0022).
         for entry in proposal['sources'].values():
             entry['repository'] = sources.repository(entry['repository'])
-        prior_rows = {key: dict(row, repository=sources.repository(row['repository'])) for key, row in prior_rows.items()}
     proposal = r.selection(proposal)
-    entries = r.approved(proposal, config)
     payload_views = {}
-    rows = []
-    for binding in proposal['skills']:
-        coordinate = r.coordinate(binding)
-        if coordinate in prior_rows and coordinate not in new:
-            rows.append(prior_rows[coordinate])
-        else:
-            # A project install lends its origin's scheme to transport selection (RFC-MASK-0022); the personal scope has no checkout.
-            rows.append(resolve_row(home, proposal, binding, entries[binding['source']], config, args, output, payload_views, root if scope == 'project' else None))
-    lock = r.lock(dict(schema_version=1, resolver='mask-lock-v1', selection_digest=r.selection_digest(proposal), packages=rows), proposal)
+    lock = complete_lock(args, output, home, root, scope, config, proposal, previous, payload_views,
+                         canonicalize=bool(changed))
     return proposal, lock, changed, unchanged, payload_views, previous
 
 
@@ -214,7 +234,7 @@ def mutate(args, output, home):
     text = c.read_text(path, 'manifest', missing=True)
     created = text is None
     if text is None:
-        if not installing:
+        if record or not installing:
             c.fail('manifest.missing', 'No declaration exists for this scope.', 4, path=str(path))
     declaration = c.selection_manifest(c.parse_json(text, 'manifest') if text is not None else fresh_declaration(config))
     proposal, lock, changed, unchanged, payload_views, previous = v2_proposal(args, declaration, config, requested, output, root, scope, home, record)
@@ -280,8 +300,16 @@ def listing(args, output, home):
     planned = fs.plan(config, state, [root], register=[] if record else [key], home=home, user_root=root if scope == 'user' else None, operation='list')
     for blocker in planned['blockers']:
         output['warnings'].append(dict(code=blocker['code'], message=blocker['message'], details=blocker.get('details')))
-    expected = c.consumer_records(planned['intent']['after_state']).get(key, {}).get('links', {}) if not planned['blockers'] else {}
+    expected = planned['listing'] or {}
     leaves = {leaf['relative']: leaf for entry in planned['projects'] + planned['users'] if entry['root'] == key for leaf in entry['leaves']}
+    if planned['blockers']:
+        # Planning stops at the first collision. Other safe leaves are still observable.
+        for relative in expected:
+            try:
+                c.parents_safe(root, root / relative)
+                leaves[relative] = fs.link_value(root / relative)
+            except (c.MaskError, OSError):
+                continue
     lock_value = r.read_model(r.lock_path(root, scope, home), 'lock', missing=True)[0]
     from mask_profiles import freshness, layers
     profiles = (record or {}).get('profiles', {})
@@ -311,7 +339,7 @@ def listing(args, output, home):
                 row = wanted['resolution']
                 states[agent] = link_state(relative, expected, leaves, record is not None)
             else:
-                states[agent] = 'excluded'
+                states[agent] = 'unknown' if planned['listing'] is None else 'excluded'
             linked += states[agent] == 'linked'
         entry = dict(skill=coordinate, id=identifier, source=alias, states=states,
                      pinned=any(binding.get('pinned', False) for binding in candidates))

@@ -2062,7 +2062,7 @@ OPTION_HELP = {
     'replace': 'Replace only this named local bundle contribution; review exclusive removals',
     'workflow-profile': 'Check a declared role subset: SKILL=PROFILE (status --check)',
     'approve-plan': 'Approve the exact reviewed task, including its disclosed setup and replacements',
-    'no-update': 'Skip the preliminary program and catalog update; task-specific fetching remains allowed',
+    'no-update': 'Skip preliminary catalog refresh. Task-specific fetching remains allowed',
     'query': 'Text to find in skill names and descriptions',
     'json': 'Emit a structured result for scripts; never prompt',
     'debug': 'Include diagnostic details', 'help': 'Show this help', 'version': 'Show MASK version',

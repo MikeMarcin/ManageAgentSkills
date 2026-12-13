@@ -33,14 +33,6 @@ class MaskError(Exception):
                     remediation=[dict(kind='inspect', message=REMEDIATION.get(self.code, REMEDIATION[None]))])
 
 
-class ProgramUpdated(BaseException):
-    """The program advanced mid-invocation on Windows: ``mask.main`` runs ``command`` once every lock is released."""
-
-    def __init__(self, command):
-        super().__init__('program updated')
-        self.command = command
-
-
 REMEDIATION = {
     'repair.incomplete': 'The other scopes were still attempted. Resolve the specific remaining errors above and rerun mask repair --all. Backups are retained at the reported paths.',
     None: 'Inspect the reported inputs and retry only after resolving the condition.',
@@ -57,7 +49,7 @@ REMEDIATION = {
     'project.unavailable': "Restore the reported project, or preview 'mask unregister PATH --keep-links --dry-run' if it was intentionally removed.",
     'user.unavailable': "Restore the reported personal home, or preview 'mask unregister --user --keep-links --dry-run' if it was intentionally removed.",
     'source.cache_invalid': "Inspect the reported cache. For a recognized tap cache, preview 'mask tap repair-cache NAME --dry-run' to retain it before a fresh fetch; never edit its ownership marker.",
-    'manifest.missing': "Create the declaration first: 'mask register' or 'mask register --user'.",
+    'manifest.missing': "Restore the declaration for an existing registration. Use 'mask register' for a new checkout.",
     'config.missing': "Add a skill source first: 'mask tap NAME URL'.",
     'state.drift': "Review the reported drift, then reconcile with 'mask repair'.",
     'integration.approval_required': "Approve the project once with 'mask integration approve --project ROOT', then rerun.",
@@ -68,6 +60,8 @@ REMEDIATION = {
     'skill.ambiguous': 'Name the source explicitly as SOURCE/ID; MASK never picks the first match.',
     'skill.unknown': "Check the exact skill name with 'mask search' or 'mask tap show NAME'.",
     'source.unresolved': "Fetch the approved source with 'mask tap fetch NAME', or name SOURCE/ID for a resolved source.",
+    'lock.missing': 'Restore the exact lock matching this declaration from version control or a known backup.',
+    'lock.ref_rebound': "Fetch the tap first with 'mask tap fetch NAME' and review the direction of the change before rebinding.",
     'lock.resolution_required': "Fetch the approved source with 'mask tap fetch NAME' before an offline or dry-run resolution.",
     'target.collision': 'Move or delete the conflicting entry yourself, then rerun; MASK never overwrites it.',
     'recovery.required': "Run 'mask repair' to review the interrupted operation. 'mask recover' provides advanced inspection.",

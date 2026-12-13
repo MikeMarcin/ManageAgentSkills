@@ -292,6 +292,7 @@ def mutate(args, output, home):
         c.fail('lock.resolution_required', 'Restore the missing exact lock with repair before uninstalling this contribution.', 4, bundle=args.bundle)
     if upgrading and previous is None:
         c.fail('lock.resolution_required', 'Restore the missing exact lock with repair before upgrading this contribution.', 4, bundle=args.bundle)
+    task.require_controls(record, declaration if raw is not None else None, previous)
     fetching = upgrading and not (output['dry_run'] or getattr(args, 'offline', False) or getattr(args, 'expect_plan_hash', None))
     if fetching:
         scratch = dict(data={})
@@ -307,8 +308,7 @@ def mutate(args, output, home):
     else:
         proposal, refresh, preserved, removed = withdraw(declaration, args.bundle) if uninstalling else expand(declaration, previous, descriptor, config, replacing=replacing)
     entries = r.approved(proposal, config)
-    prior_rows = {r.coordinate(row): row for row in previous['packages']} if previous else {}
-    views, rows = {}, []
+    views = {}
     if upgrading:
         if fetching:
             from mask_update import fetch_tap
@@ -318,15 +318,11 @@ def mutate(args, output, home):
                 output['data'].setdefault('acquisitions', []).append(dict(source=name, fetch=result))
                 if error:
                     raise error
-        locked = r.resolve_candidate(proposal, config, home, previous, refresh=bool(refresh), skills=sorted(refresh), allow_ref_rebind=getattr(args, 'allow_ref_rebind', False), payload_views=views)
+        locked = r.resolve_candidate(proposal, config, home, previous, refresh=bool(refresh), skills=sorted(refresh),
+                                     allow_ref_rebind=getattr(args, 'allow_ref_rebind', False), payload_views=views,
+                                     warnings=output['warnings'])
     else:
-        for binding in proposal['skills']:
-            coordinate = r.coordinate(binding)
-            if coordinate in prior_rows and coordinate not in refresh:
-                rows.append(prior_rows[coordinate])
-            else:
-                rows.append(task.resolve_row(home, proposal, binding, entries[binding['source']], config, args, output, views, root if scope == 'project' else None))
-        locked = r.lock(dict(schema_version=1, resolver='mask-lock-v1', selection_digest=r.selection_digest(proposal), packages=rows), proposal)
+        locked = task.complete_lock(args, output, home, root, scope, config, proposal, previous, views, refresh=refresh)
     before = pinned.snapshot(home, [(root, scope)])
     selected_before = {r.coordinate(row): row for row in declaration['skills']}
     selected_after = {r.coordinate(row): row for row in proposal['skills']}
