@@ -2,7 +2,7 @@
 schema: "implement-rfc.card.v1"
 id: "MASK-0160"
 title: "Preserve held versions and make local planning, reporting and execution agree"
-status: "Ready"
+status: "In Progress"
 rfcs: []
 depends_on: []
 priority: "P1"
