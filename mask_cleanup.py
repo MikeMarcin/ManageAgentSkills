@@ -126,6 +126,21 @@ def plan(home):
     if c.kind(base) == 'directory':
         for path in sorted(base.iterdir()):
             consider(path, 'backup', backup)
+    from mask_ensure import policy
+    import mask_role_reuse as roles
+    approved_roles = policy(home)
+    role_references = {digest for approval in approved_roles['approvals'].values()
+                       for digest in approval.get('reusable_roles', {}).values()}
+    base = home / roles.DIRECTORY
+    if c.kind(base) == 'directory':
+        for path in sorted(base.iterdir()):
+            digest = 'sha256:' + path.stem
+            if digest in role_references:
+                continue
+            if roles.digest_key(digest) and path.suffix == '.json' and c.kind(path) == 'file':
+                consider(path, 'reusable-roles', lambda candidate, snapshot: roles.load(candidate, digest))
+            else:
+                preserved.append(dict(path=str(path), reason='Unknown reusable role cache entry.'))
     base = home / 'sources'
     if c.kind(base) == 'directory':
         retained = {Path(entry['cache']) for entry in config['sources'].values()}
@@ -165,7 +180,7 @@ def plan(home):
         for entry in planned['intent'].get('retired_files', []):
             path = Path(entry['root']) / entry['relative']
             consider(path, 'retired-file', lambda path, snapshot: None)
-    return dict(candidates=candidates, preserved=preserved, plan_hash=c.digest(dict(state=state, config=config, controls=controls, candidates=candidates)),
+    return dict(candidates=candidates, preserved=preserved, plan_hash=c.digest(dict(state=state, config=config, controls=controls, approved_roles=approved_roles, candidates=candidates)),
                 reclaimable_bytes=sum(row['bytes'] for row in candidates))
 
 

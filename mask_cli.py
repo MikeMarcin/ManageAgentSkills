@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 from contextlib import nullcontext
-import os
 from pathlib import Path
 import sys
 import time
@@ -77,7 +76,7 @@ COMMANDS = {
     'pin': (True, False, [('id', 'optional')] + SCOPES),
     'unpin': (True, False, [('id', 'optional')] + SCOPES),
     'repair': (True, True, SCOPES + OFFLINE),
-    'status': (False, False, SCOPES + [('check', 'flag'), ('workflow-profile', 'repeat')]),
+    'status': (False, False, SCOPES + [('check', 'flag'), ('workflow-profile', 'repeat'), ('workflow-agent', 'value')]),
     'integration.run': (True, True, SINGLE + [('event', 'value'), ('check', 'flag'), ('offline', 'flag'), ('workflow-profile', 'repeat')]),
 }
 # Advanced operations retain their validated engines but live under the right object.
@@ -151,7 +150,7 @@ HELP = {
     'bundle.uninstall': ('Remove only the named frozen local contribution, without fetching a source definition. Preserve manual, overlapping, held and locally modified skills and their exact locks; unchanged exclusive members are removed. An absent contribution is a no-op.', 'mask bundle uninstall agentskills/rfc --dry-run\nmask bundle uninstall agentskills/rfc --approve-plan HASH'),
     'bundle.upgrade': ('Review the latest definition and newer unheld member versions together. Preserve manual/overlapping membership, exact selectors, holds and local edits; incompatible constraints refuse before changes. Live execution fetches approved member taps; previews and approved plans use cached revisions.', 'mask bundle upgrade agentskills/rfc --dry-run\nmask bundle upgrade agentskills/rfc --approve-plan HASH'),
     'cleanup': ('Preview and delete verified unused MASK storage and disposable backups. Referenced content, active locks, recovery data and unknown files are preserved.', 'mask cleanup --dry-run\nmask cleanup --approve-plan HASH'),
-    'integration.run': ('Run an approved startup readiness event. This entrypoint never grants consent or runs package setup.', None),
+    'integration.run': ('Run approved readiness. Worktree setup is synchronous and offline, including when Git hooks are disabled.', 'mask integration run --event worktree-setup --offline --json'),
 }
 
 
@@ -286,44 +285,33 @@ def validate(args):
     args.public_command = args.command
 
 
-def auto_refresh(args, output, home, leaves):
-    import mask
+def auto_refresh(args, output, home):
+    """Keep catalogs current. Only an explicit update may advance this program."""
+    import mask_update
     if args.command not in ('install', 'upgrade') or output['dry_run'] or any(getattr(args, key, False) for key in ('no_update', 'offline', 'expect_plan_hash')):
         return
-    recorded = c.read_json(home / 'refresh.json', default={})
-    last = recorded.get('completed_at', 0)
+    last = c.read_json(home / 'refresh.json', default={}).get('completed_at', 0)
     if isinstance(last, (int, float)) and 0 <= time.time() - last < 86400:
         return
-    # The background refresh never asks: a program contract migration waits for a manual 'mask update'.
-    refresh_args = argparse.Namespace(command='update', home=str(home), json=getattr(args, 'json', False), event='refresh')
-    refresh = mask.result('update')
-    try:
-        mask.dispatch(refresh_args, refresh, leaves)
-    except c.MaskError as error:
-        if error.code == 'confirmation.required' and (refresh['data'].get('confirmation') or {}).get('kind') == 'program.migration':
+    if c.kind(home / 'config.json') == 'missing':
+        return
+    with c.writer_lock(home):
+        if c.kind(home / 'pending.json') != 'missing':
+            c.fail('recovery.required', 'Recover pending changes before refreshing taps.', 8)
+        refresh = dict(data={}, dry_run=False)
+        try:
+            mask_update.fetch_all(args, refresh, home)
+        except c.MaskError as error:
+            if not any(row.get('ok') is False for row in refresh['data'].get('fetches', {}).values()):
+                raise
+            # A failed unrelated source should not block the selected task.
             refresh['data']['error'] = error.as_dict()
-            output['warnings'].append(dict(code='update.review_required', message="A newer MASK changes its contracts and was not applied; run 'mask update' to review it."))
-            args.catalog_refreshed = not any(row.get('ok') is False for row in refresh['data'].get('fetches', {}).values())
+            output['warnings'].append(dict(code='update.incomplete', message='Catalog refresh was incomplete; continuing with the selected task.'))
+        else:
+            args.catalog_refreshed = True
+            c.atomic_text(home / 'refresh.json', c.text_json(dict(completed_at=time.time())), c.read_text(home / 'refresh.json', missing=True))
+        finally:
             output['data']['refresh'] = refresh['data']
-            return
-        if not any(row.get('ok') is False for row in refresh['data'].get('fetches', {}).values()):
-            raise
-        # An unrelated unavailable tap must not block the selected checkout. The
-        # task's own fetch phase reports failures for its actual consumers.
-        refresh['data']['error'] = error.as_dict()
-        output['warnings'].append(dict(code='update.incomplete', message='Catalog refresh was incomplete; continuing with the selected task.'))
-    else:
-        args.catalog_refreshed = True
-        c.atomic_text(home / 'refresh.json', c.text_json(dict(completed_at=time.time())), c.read_text(home / 'refresh.json', missing=True))
-    output['data']['refresh'] = refresh['data']
-    if refresh['data'].get('program', {}).get('status') == 'updated':
-        # Do not plan a consumer task in modules loaded before the program update.
-        command = [sys.executable, '-B', str(mask.PROGRAM_ROOT / 'mask.py'), *args.invocation_argv, '--no-update']
-        if os.name == 'nt':
-            # Windows execv neither quotes arguments (C:\Program Files splits) nor replaces this process,
-            # so it would keep holding lifecycle.lock: mask.main runs the program once the stack has unwound.
-            raise c.ProgramUpdated(command)
-        os.execv(sys.executable, command)
 
 
 def dispatch(args, output, leaves):
@@ -362,7 +350,7 @@ def dispatch(args, output, leaves):
     with (c.writer_lock(home, name='lifecycle.lock') if mutates else nullcontext()), \
             (mask_store.observational() if not mutates or public == 'cleanup' else nullcontext()):
         try:
-            auto_refresh(args, output, home, leaves)
+            auto_refresh(args, output, home)
             refresh = output['data'].get('refresh')
             if public in ('pin', 'unpin'):
                 import mask_pin
@@ -398,6 +386,9 @@ def dispatch(args, output, leaves):
                 args.command = 'user.unregister' if getattr(args, 'user', False) else 'project.unregister'
             else:
                 args.command = RENAMES.get(public, public)
+            if public == 'integration.run' and args.event == 'worktree-setup':
+                import mask_integration
+                return mask_integration.prepare_worktree(args, output, home, lambda: mask.dispatch(args, output, leaves))
             if public == 'upgrade':
                 ids = getattr(args, 'ids', [])
                 if ids:
@@ -474,6 +465,8 @@ def capabilities(output, leaves, mask):
                          adapter_contracts=mask.adapters.capabilities(), python_minimum='3.11', program_root=str(mask.PROGRAM_ROOT),
                          workflow=dict(readiness='workflow_readiness_v1', requirement_profiles='workflow_requirement_profiles_v1',
                                        profile_selection='status --check --workflow-profile SKILL=PROFILE', scope_contracts=['project','user'],
+                                       worktree_setup=dict(event='worktree-setup', offline=True, reusable_roles=True),
+                                       profile_agent_selection='--workflow-agent',
                                        setup_request_scope=True, native_roles=True, staged_setup=True, repair_with_backups=True,
                                        setup_entrypoints=['register','install','repair','upgrade','bundle.install','bundle.upgrade','bundle.uninstall'], paths=mask.workflow.paths(),
                                        retired_paths=True, compatible_locks=True, entrypoints=['register','install','uninstall','repair','upgrade','status','launch','bundle.install','bundle.upgrade','bundle.uninstall'], host_load='not_verified'))

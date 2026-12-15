@@ -186,7 +186,7 @@ def manifest_ancestors(root, relative):
     return result
 
 
-def plan(config, state, roots, *, proposals=None, register=(), unregister=(), keep_links=False, operation='apply', home=None, user_root=None, register_only=False, inactive=(), lock_proposals=None, dev_proposals=None, payload_views=None, selection_policy=None, staged_roles=None, repair_roles=False, repair_links=False, workflow_profiles=None, retire_files=None, profile_proposals=None):
+def plan(config, state, roots, *, proposals=None, register=(), unregister=(), keep_links=False, operation='apply', home=None, user_root=None, register_only=False, inactive=(), lock_proposals=None, dev_proposals=None, payload_views=None, selection_policy=None, staged_roles=None, repair_roles=False, repair_links=False, workflow_profiles=None, workflow_agent=None, retire_files=None, profile_proposals=None):
     """One observational plan; every owned link text names a store payload or an explicit dev link.
 
     """
@@ -203,8 +203,11 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
     role_files, workflow_reports, released_roles, retired_files = [], [], [], []
     discovery_manifest_writes, project_materializations = [], []
     outcomes, package_views = [], {}
+    drifted = set()
+    listing = None
     for root in sorted(roots, key=str):
         key = str(root)
+        action_start = len(actions)
         record = c.consumer_records(state).get(key)
         # A registration plans the scope it requests: a root recorded in the other scope refuses target.overlap, never a retarget.
         scope = 'user' if user_root == root else 'project' if key in register else c.consumer_scope(state, root)
@@ -261,6 +264,8 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
                         pinned.observe_dev(dev, config)
                         link['dev'] = dev
                         link['link_text'] = creation_link_text(pinned.target(link, config, home))
+            if operation == 'list':
+                listing = expected
             next_record = dict(root=key, root_identity=binding, mode='pinned', last_manifest=desired,
                                last_manifest_digest=resolve.selection_digest(desired), last_source_revision=None,
                                last_lock=locked, links={})
@@ -333,7 +338,7 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
                         if payload is not None:
                             package_views[str(location)] = targets[link['skill']]
                     coordinates[link['skill']] = resolve.coordinate(link['resolution'])
-            roles = workflow.requirements(root, scope, record, bindings, targets, coordinates=coordinates, staged=(staged_roles or {}).get(key), repair=repair_roles, profiles=workflow_profiles)
+            roles = workflow.requirements(root, scope, record, bindings, targets, coordinates=coordinates, staged=(staged_roles or {}).get(key), repair=repair_roles, profiles=workflow_profiles, profile_agent=workflow_agent)
             from mask_repair import retired_files as plan_retired
             retired = plan_retired(root, roles['reports'], repair_roles if retire_files is None else retire_files)
             retired_files.extend(retired)
@@ -410,8 +415,13 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
                 if outcome['status'] == 'selected' and outcome.get('target_verified', False) and owned is not None and link_value(root / relative) == dict(type='symlink', link_text=owned['link_text']):
                     outcome['status'] = 'deployed'
             observations.append(dict(root=key, scope=scope, identity=binding, manifest=desired, manifest_path=str(manifest_path), manifest_bytes=c.digest(before_text.encode()) if before_text is not None else None, leaves=leaves))
+            if operation == 'list':
+                listing = next_record['links']
             c.set_consumer(after, root, None if key in unregister else next_record, scope)
+            if len(actions) != action_start or next_record != record:
+                drifted.add(key)
         except c.MaskError as error:
+            drifted.add(key)
             blockers.append(error.as_dict())
     if after != state:
         actions.append(dict(kind='state.record', status='planned'))
@@ -445,6 +455,11 @@ def plan(config, state, roots, *, proposals=None, register=(), unregister=(), ke
                 users=[entry for entry in observations if entry['scope'] == 'user'], actions=actions, would_change=bool(actions),
                 intent=dict(operation=operation, selected=[str(root) for root in roots], links=links, manifests=[],
                             before_state=state, after_state=after, config=config))
+    if operation == 'list':
+        result['listing'] = listing
+    if operation == 'ensure.check':
+        observed = {row['root'] for row in pinned_controls['workspaces']} if pinned_controls else set()
+        result['drifted_roots'] = sorted(drifted | {str(root) for root in roots if str(root) not in observed})
     if uses_pinned:
         result['intent'].update(files=typed_files, pinned=pinned_controls)
     if workflow_reports:
@@ -561,6 +576,11 @@ def required_directories(intent):
                 if c.kind(parent) == 'missing':
                     directories.add(str(parent))
     directories.update(workflow.role_directories(intent))
+    from mask_ensure import workflow_lock
+    for entry in intent.get('controls', {}).get('reused_roles', []):
+        path = Path(entry['root']) / workflow_lock(entry['coordinate'])
+        directories.update(str(parent) for parent in (path.parent, path.parent.parent, path.parent.parent.parent)
+                           if c.kind(parent) == 'missing')
     return sorted(directories)
 
 
@@ -734,6 +754,11 @@ def validate_pending(pending, home):
         for _, _, rel in adapters.manifest_paths(c.consumer_scope(selected_state, key)):
             allowed_directories.update(str(parent) for parent in manifest_ancestors(key, rel))
         allowed_directories.update(workflow.allowed_directories(key, c.consumer_scope(selected_state, key)))
+        from mask_ensure import workflow_lock
+        for entry in pending.get('controls', {}).get('reused_roles', []):
+            if entry['root'] == key:
+                path = Path(key) / workflow_lock(entry['coordinate'])
+                allowed_directories.update(str(parent) for parent in (path.parent, path.parent.parent, path.parent.parent.parent))
     if not isinstance(pending['directories'], list) or not set(pending['directories']) <= allowed_directories:
         c.fail('recovery.conflict', 'Unsafe pending directory intent.', 8)
     link_keys = set()
@@ -786,9 +811,9 @@ def validate_pending(pending, home):
         if not isinstance(text, str) or c.state(c.parse_json(text, 'state')) != expected:
             c.fail('recovery.conflict', 'Pending state text disagrees with intent.', 8)
     if 'fleet' in pending:
-        import mask_rpc
+        import mask_fleet_journal
         try:
-            mask_rpc.validate_journal(pending)
+            mask_fleet_journal.validate_journal(pending)
             if 'contribution' in pending['fleet']['before']:
                 selection.validate_after_links(pending, home, selection.read_policy(home)[0])
         except c.MaskError as error:
@@ -806,16 +831,17 @@ def check_current(pending, home, *, side='after'):
     """Preflight every recoverable before/after state before any recovery effect."""
     validate_pending(pending, home)
     if 'fleet' in pending:
-        import mask_rpc
-        mask_rpc.check_journal(home, pending)
+        import mask_fleet_journal
+        mask_fleet_journal.check_journal(home, pending)
     if 'development' in pending:
         pinned.check_development(pending, side=side)
     if 'pinned' in pending:
         pinned.check_observations(pending, home)
         pinned.verify_transition(pending, home)
     if 'controls' in pending:
-        from mask_ensure import check_controls
+        from mask_ensure import check_controls, check_reused_roles
         check_controls(pending, home)
+        check_reused_roles(pending, home)
     if 'launcher' in pending:
         from mask_install import check_launcher
         check_launcher(pending)
@@ -936,7 +962,7 @@ def restore(pending, home, side, *, inject=False, project_artifacts=None):
         if 'development' in pending:
             pinned.check_development(pending, side=side)
         if 'pinned' in pending:
-            pinned.check_observations(pending, home)
+            pinned.check_observations(pending, home, affected=entry['root'])
             pinned.verify_transition(pending, home, entry)
         if 'controls' in pending:
             from mask_ensure import check_controls
@@ -953,7 +979,8 @@ def restore(pending, home, side, *, inject=False, project_artifacts=None):
         if inject:
             checkpoint('manifest')
     for entry in pending.get('files', []):
-        pinned.check_observations(pending, home)
+        affected = entry['root'] if entry['role'] not in ('selection_policy', 'machine_config') else None
+        pinned.check_observations(pending, home, affected=affected)
         path = pinned.file_path(entry, home)
         actual = c.read_text(path, missing=True)
         if actual not in (entry['before'], entry['after']):
@@ -989,6 +1016,12 @@ def restore(pending, home, side, *, inject=False, project_artifacts=None):
         restore_journal(pending, side)
         if inject:
             checkpoint('native_role_lock')
+    if pending.get('controls', {}).get('reused_roles'):
+        from mask_ensure import check_reused_roles
+        from mask_role_reuse import restore_pending
+        restore_pending(check_reused_roles(pending, home), side)
+        if inject:
+            checkpoint('native_role_lock')
     from mask_repair import restore_retired
     restore_retired(pending, side)
     if inject and pending.get('retired_files'):
@@ -1021,8 +1054,8 @@ def restore(pending, home, side, *, inject=False, project_artifacts=None):
     if inject:
         checkpoint('state')
     if 'fleet' in pending:
-        import mask_rpc
-        mask_rpc.restore_journal(home, pending, side)
+        import mask_fleet_journal
+        mask_fleet_journal.restore_journal(home, pending, side)
         if inject:
             checkpoint('fleet-receipt')
 
@@ -1039,8 +1072,8 @@ def check_final_controls(pending, home, side):
 def clear_pending(home, pending, side='after'):
     check_final_controls(pending, home, side)
     if 'fleet' in pending:
-        import mask_rpc
-        if mask_rpc.check_journal(home, pending) != mask_rpc.journal_record(pending, side):
+        import mask_fleet_journal
+        if mask_fleet_journal.check_journal(home, pending) != mask_fleet_journal.journal_record(pending, side):
             c.fail('recovery.conflict', 'Fleet receipt is not committed for the recovered side.', 8)
     path = home / 'pending.json'
     if c.read_json(path, 'recovery') != pending:

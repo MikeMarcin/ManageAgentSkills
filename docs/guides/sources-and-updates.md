@@ -21,11 +21,12 @@ definitions and newer unheld member versions together with ordinary selected ski
 `pin SKILL` holds its current locked version; `unpin SKILL` releases that hold without
 upgrading immediately. Held skills still receive readiness repair and consented setup.
 
-Install and upgrade refresh MASK and the shared catalogs when the last successful
-refresh is older than 24 hours. `--no-update` skips this preliminary refresh while
-allowing task-specific acquisition; `--offline` forbids all network. Program updates
-re-execute before consumer planning. Ahead, diverged and detached program checkouts are
-held, as are uncommitted changes that the program update would overwrite.
+Install and upgrade refresh the shared catalogs when the last successful refresh
+is older than 24 hours. `--no-update` skips this preliminary refresh while
+allowing task-specific acquisition. `--offline` forbids all network.
+Use `mask update` explicitly to advance the local program. The next invocation
+loads the new code. Ahead, diverged and detached program checkouts are held, as
+are uncommitted changes that the program update would overwrite.
 
 Upgrade resolves candidates, inspects setup and exact native-role replacements,
 collects one review if needed, then applies and verifies. `--dry-run` and
@@ -125,6 +126,18 @@ commit, not every head previously inspected: a rewrite confined to later commits
 can still descend from that locked commit. Unavailable ancestry is not assumed safe.
 Dev-link consumers are skipped only with
 `--all`; a single selected development checkout refuses ordinary upgrade.
+
+If another checkout committed a newer lock, a cache-only upgrade may lack its
+history (`history_missing`) or see a branch behind it (`cached_ancestor`).
+Both refuse with `lock.ref_rebound` and show the locked and candidate commits.
+Run `mask tap fetch NAME` and repeat the preview. A stale catalog alone cannot
+prove a remote rewind. `--allow-ref-rebind` can authorize a downgrade. With
+that flag, MASK reports the direction and reason as a warning.
+
+A live upgrade fetches selected taps to compare current selectors against the
+lock. It requires evidence of ancestry to advance a branch normally. Fetching
+only the locked object would leave the advertised tip unchanged. Use online
+`mask repair` to acquire and deploy that exact version without moving the tip.
 
 `mask tap fetch [NAME]` refreshes approved caches without deployment. The advanced
 `tap fetch --locked --project PATH` prepares exact locked artifacts. These caches
@@ -287,7 +300,7 @@ Before moving, `update` compares the candidate's `PROTOCOL_VERSION` and `schemas
 A protocol change is always breaking. `result.schema.json` describes command output (`audience: output`), so a breaking change there warns that `--json` output changes shape rather than that saved files may stop validating. A candidate whose only changes are `comment` updates without asking and lists them in its output. Any other change is a `program.migration` consent, reported under `data.program.program_migration` with its rows and `plan_hash`:
 
 - In a terminal, `mask update` shows the change and asks one default-no question. Yes applies it in the same invocation.
-- With `--json`, redirected streams, or the background refresh inside `install` and `upgrade`, it never asks. It refuses `confirmation.required` (the background refresh only warns `update.review_required` and continues), and the human text gives the hash.
+- With `--json` or redirected streams, `mask update` refuses `confirmation.required` and gives the review hash. Automatic catalog refresh never attempts a program migration.
 - `mask update --approve-plan HASH` applies exactly that change. A hash for a different change refuses `plan.stale`. `--yes` never grants a migration.
 
 The taps are fetched either way, and the checkout does not move until consent. An interrupted, approved update records the hash in its journal, so `mask repair` / `mask recover --complete` finishes it without asking again.

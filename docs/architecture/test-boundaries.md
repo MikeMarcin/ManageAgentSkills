@@ -21,7 +21,8 @@ using retired spellings describe private engine contracts through the harness ab
 | Module | Proves | Does not prove |
 |---|---|---|
 | `tests.test_cli_v2` | Checkout/user/all isolation, pin holds with readiness, fresh worktree enrollment, single task review, stale refusal, setup failure/recovery, explicit cleanup and preparation locking through the shipped CLI | Native Windows consoles, live catalog availability, host loading |
-| `tests.test_refresh_v2` | 24-hour automatic refresh, no-update/offline/reviewed-plan behavior, explicit machine home and program re-exec, using disposable program clones | Updating the live checkout or external Git hosting |
+| `tests.test_refresh_v2` | 24-hour catalog refresh, no-update/offline/reviewed-plan behavior, explicit program update and failed install reporting in disposable program clones | Updating the live checkout or external Git hosting |
+| `tests.test_local_transitions` | Missing locks, additive repair, a pulled lock ahead of cache, scope and link reporting, workspace observation counts and concurrent edits during publication | Live consumer changes or remote hosting |
 | `tests.test_cli_protocol` | Actual subprocess argv/JSON/stderr/exit behavior, deterministic capabilities | Model reasoning or host skill discovery |
 | `tests.test_manifest_registry` | Prospective edits, no-op bytes, explicit roots, registry lifecycle | Cross-machine state convergence |
 | `tests.test_skill_catalog` | Flat package validation and passive inspection | Arbitrary YAML or script trustworthiness |

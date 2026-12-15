@@ -108,6 +108,9 @@ class ImportSafetyTests(Fixture):
                 ('metadata: &active\n  command: run\n<<: *active\n', 'Instructions.'),
                 ('mcpServers: {}\n', 'Instructions.'),
                 ('plugins: []\n', 'Instructions.'),
+                ('disable-model-invocation: yes\n', 'Instructions.'),
+                ('disable-model-invocation: "true"\n', 'Instructions.'),
+                ('disable-model-invocation: []\n', 'Instructions.'),
                 ('', '!`' + command + '`'),
                 ('', '```!\n' + command + '\n```')):
             with self.subTest(extra=extra, body=body):
@@ -116,9 +119,15 @@ class ImportSafetyTests(Fixture):
                 result = self.call('skill', 'validate', TAP + '/alpha', code=4)
                 self.assertIn(result['error']['code'], ('skill.activation_unsupported', 'skill.metadata_unsupported'))
                 self.assertFalse(marker.exists())
-        self.frozen({'SKILL.md': b'---\nname: alpha\ndescription: "Passive description"\nlicense: MIT\ncompatibility: Python 3\nmetadata:\n  author: Example\n  version: "1.0"\n---\nInstructions.\n'})
-        self.fetch()
-        self.call('skill', 'validate', TAP + '/alpha')
+        for flag in ('true', 'false'):
+            with self.subTest(disable_model_invocation=flag):
+                self.frozen({'SKILL.md': (
+                    '---\nname: alpha\ndescription: "Passive description"\n'
+                    f'disable-model-invocation: {flag}\n'
+                    'license: MIT\ncompatibility: Python 3\nmetadata:\n  author: Example\n  version: "1.0"\n---\nInstructions.\n'
+                ).encode()})
+                self.fetch()
+                self.call('skill', 'validate', TAP + '/alpha')
 
     def test_public_resource_policy_checks_zero_and_multiple_files_before_reads(self):
         self.frozen({'a': b'12345678', 'b': b'abcdefgh', 'empty': b''})

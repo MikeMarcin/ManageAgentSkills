@@ -52,7 +52,8 @@ committed effects honestly. Recovery never reruns a script.
 
 Descriptors can supply a separate `scopes.user` contract. Personal setup is rooted
 in the registered home and need not require project context. Native role destinations
-are `.codex/agents/` and `.claude/agents/`. The generated lock lives under
+are `.codex/agents/`, `.claude/agents/`, and `.agents/agents/` for project
+Antigravity or `~/.gemini/config/agents/` for personal Antigravity. The generated lock lives under
 `.mask/generated/SKILL/native-roles.lock.json`. The older skill-config lock is a
 fallback while it remains in use; cleanup removes it only when a verified replacement
 and complete current workflow make it disposable.
@@ -96,5 +97,48 @@ host sandbox. [Antigravity custom subagents](https://antigravity.google/docs/sub
 
 `status --check --workflow-profile SKILL=PROFILE` supports observational requirement
 profiles for workflow helpers. A selected profile cannot suppress core deployment
-or source/tracker failures. The canonical AgentSkills preflight negotiates this
+or source/tracker failures. Add `--workflow-agent codex|claude|gemini` to inspect
+the profile on the active host. An explicitly required disabled target fails the
+check. An empty profile still checks core readiness. Role rows report the expected
+path, status, observed hash and configured route. The canonical AgentSkills preflight negotiates this
 entrypoint from capabilities and retains compatibility with older MASK versions.
+
+## Prepare linked worktrees before launching a host
+
+Run the command reported by `mask integration inspect` or
+`mask integration enable` from the new checkout. In a Codex Local Environment,
+place it after the project’s own setup steps. It also works when Git hooks are
+disabled.
+
+```sh
+mask integration run --event worktree-setup --offline --json
+```
+
+The event resolves the physical project, checks automatic-readiness approval,
+uses the exact locked packages already available locally, and verifies the
+resulting role files, discovery and links. A missing cache or input has its own
+remedy. If generation or replacement needs approval, the result supplies the
+exact `register` or `repair` preview and its approval command. Effects already
+committed by the event appear in the result.
+
+To reuse ignored generated roles, prepare the source checkout with reviewed setup.
+Then preview and approve the named role sets for sibling worktrees of the same
+physical Git repository. Repeat `--reuse-roles` to select multiple skills.
+
+```sh
+mask integration approve --project . --linked-worktrees --reuse-roles implement-rfc --dry-run --json
+mask integration approve --project . --linked-worktrees --reuse-roles implement-rfc --approve-plan RETURNED_HASH --json
+```
+
+The preview discloses exact package and input identities, configured routes, role
+paths and hashes. The source role bytes must match MASK ownership and the portable
+lock. Approve from the Git worktree root. Identical locked packages, effective
+targets, declared input bytes and recorded absences are required in the destination.
+Use destination-local setup for generated definitions that contain its checkout path.
+Edited or conflicting destinations stay subject to normal repair review. Revoke the
+source’s grant to end reuse. Explicit `cleanup` can reclaim unreferenced reviewed bytes.
+
+The configuration command and the filesystem check leave host loading
+`not_verified`. Use the active session’s native role selector and launch by name.
+If a Codex desktop build loads roles before setup finishes, prepare the checkout
+first and open a new thread on it as an existing project.

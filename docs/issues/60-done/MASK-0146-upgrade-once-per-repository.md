@@ -85,7 +85,7 @@ would conflict.
   run `mask repair`, which already acquires locked commits that are missing
   from the tap cache. Whether `upgrade` in a clone whose committed lock is
   ahead of the cached tap should fetch instead of failing is
-  [MASK-0147](../10-backlog/MASK-0147-upgrade-lock-ahead-of-cache.md).
+  [MASK-0147](MASK-0147-upgrade-lock-ahead-of-cache.md).
 
 ## Acceptance
 

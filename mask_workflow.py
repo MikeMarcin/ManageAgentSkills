@@ -461,7 +461,7 @@ def lock_coherent(lock, desc, inputs):
     return all(lock['inputs'].get(row['id']) == row['sha256'] for row in inputs if row['required'] or row['state'] == 'ok')
 
 
-def requirements(root, scope, record, bindings, targets, *, coordinates=None, staged=None, repair=False, profiles=None):
+def requirements(root, scope, record, bindings, targets, *, coordinates=None, staged=None, repair=False, profiles=None, profile_agent=None):
     """Compute declared roles for the selected bindings and observe every destination without changing it.
 
     ``bindings`` maps skill -> set of selected agents; ``targets`` maps skill -> PackageView
@@ -503,9 +503,12 @@ def requirements(root, scope, record, bindings, targets, *, coordinates=None, st
         if any(row['state'] in ('missing', 'invalid') for row in inputs):
             report['complete'] = False
         for (agent, name), role in sorted(desc['roles'].items()):
-            if selected_roles is not None and agent + '/' + name not in selected_roles:
+            if selected_roles is not None and (agent + '/' + name not in selected_roles or profile_agent and agent != profile_agent):
                 continue
             row = dict(skill=skill, agent=agent, name=name, producer='asset' if 'asset' in role else 'setup', path=None, state='not_applicable', ownership=None, route={}, host_load='not_verified')
+            if selected_roles is not None and agent not in bindings[skill]:
+                row.update(state='target_disabled', path=adapters.role_relative(agent, scope, name),
+                           detail='The explicitly required role target is disabled for this skill.')
             if agent in bindings[skill]:
                 row['path'] = adapters.role_relative(agent, scope, name)
                 if 'asset' in role:

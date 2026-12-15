@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import argparse
 import json
 import os
 from pathlib import Path
@@ -204,6 +205,95 @@ def inspect_coverage(home, root):
     return result
 
 
+def worktree_setup(home, record=None):
+    interpreter = record['interpreter'] if record else sys.executable
+    program = Path(record['program']) if record else Path(__file__).resolve().parent
+    command = [interpreter, str(program / 'mask.py'), 'integration', 'run', '--event', 'worktree-setup',
+               '--offline', '--json', '--home', str(home)]
+    return dict(worktree_setup_command=shlex.join(command), worktree_setup_argv=command,
+                worktree_setup=dict(configured_command=True, local_environment='not_verified', host_execution='not_verified'))
+
+
+def prepare_worktree(args, output, home, reconcile):
+    """Prepare the current physical checkout and report the first actionable blocker."""
+    import mask_ensure as readiness
+    if getattr(args, 'user', False):
+        c.fail('invocation.invalid', 'Worktree setup requires a project checkout.', 2)
+    args.offline = True
+    root = None
+    output['data'].update(event=args.event, host_load='not_verified', network='none')
+    try:
+        requested = getattr(args, 'project', None)
+        if requested is None:
+            try:
+                root = c.project_root()
+            except c.MaskError as error:
+                if error.code != 'manifest.missing':
+                    raise
+                root = c.project_root(initializing=True)
+        else:
+            root = c.project_root(requested)
+        args.project = str(root)
+        output['data']['root'] = str(root)
+        if readiness.common_directory(root) is None:
+            c.fail('integration.invalid', 'Worktree setup requires a physical Git checkout.', 4, root=str(root))
+        if c.kind(home / 'pending.json') != 'missing':
+            c.fail('recovery.required', 'Inspect and recover the pending operation first.', 8, root=str(root))
+        if not readiness.authorized(root, readiness.policy(home)):
+            c.fail('integration.approval_required', 'Approve the physical checkout before automatic readiness.', 4, root=str(root))
+        reconcile()
+        if getattr(args, 'check', False):
+            output['data']['filesystem_check'] = 'passed'
+        if not output['dry_run'] and not getattr(args, 'check', False):
+            checked = dict(output, data={}, actions=[], warnings=[], dry_run=False, would_change=False)
+            check = argparse.Namespace(command='ensure', event='worktree-setup', project=str(root), check=True, offline=True)
+            readiness.ensure(check, checked, home)
+            output['data'].update(filesystem_check='passed', workflow_readiness=checked['data']['workflow_readiness'])
+    except c.MaskError as error:
+        data = output['data']
+        data['filesystem_check'] = 'failed'
+        if root is not None:
+            data['next_action'] = worktree_remedy(args, home, root, error)
+        raise
+    finally:
+        if getattr(args, 'project', None) is not None:
+            output['data'].setdefault('root', args.project)
+        output['data'].update(event='worktree-setup', host_load='not_verified', network='none')
+
+
+def worktree_remedy(args, home, root, error):
+    import mask_lifecycle
+    import mask_store
+    prefix = [sys.executable, str(Path(__file__).resolve().parent / 'mask.py')]
+    if error.code == 'integration.approval_required':
+        return dict(kind='approve_checkout', argv=[*prefix, 'integration', 'approve', '--project', str(root), '--home', str(home), '--dry-run', '--json'])
+    if error.code == 'recovery.required':
+        return dict(kind='recover', argv=[*prefix, 'repair', '--project', str(root), '--home', str(home), '--dry-run', '--json'])
+    if error.code in ('artifact.unavailable', 'lock.resolution_required'):
+        return dict(kind='cache_exact_package', message='Fetch the approved tap containing the exact locked commit, then retry offline.', **error.details)
+    if error.code.startswith(('manifest.', 'lock.', 'selection.')):
+        return dict(kind='restore_controls', message='Restore the checkout declaration and matching exact package lock, then retry.', **error.details)
+    if error.code not in ('workflow.incomplete', 'readiness.drift'):
+        return dict(kind='resolve_blocker', message=str(error), **error.details)
+    state = c.state(c.read_json(home / 'state.json', 'state', default=c.empty_state()))
+    command = 'repair' if str(root) in state['projects'] else 'register'
+    operands = ['--project', str(root), '--home', str(home), '--offline', '--json']
+    preview = dict(dry_run=True, data={}, actions=[], warnings=[], changed=False, would_change=False)
+    manual = argparse.Namespace(command=command, project=str(root), offline=True)
+    try:
+        with mask_store.observational():
+            mask_lifecycle.restore(manual, preview, home, registering=command == 'register')
+    except c.MaskError as blocker:
+        return dict(kind='resolve_blocker', message=str(blocker), blocker=blocker.as_dict())
+    details = preview['data']
+    invalid = [row for entry in details.get('workflow_readiness', []) for skill in entry['skills']
+               for row in skill['inputs'] if row['state'] in ('missing', 'invalid')]
+    if invalid:
+        return dict(kind='provide_inputs', inputs=invalid, message='Provide these required checkout inputs and retry worktree setup.')
+    return dict(kind='review_setup', command=command, preview_argv=[*prefix, command, *operands, '--dry-run'],
+                approval_argv=[*prefix, command, *operands, '--approve-plan', details['plan_hash']], preview=details)
+
+
 def dispatch(args, output, home):
     agent = getattr(args, 'agent', None)
     if bool(getattr(args, 'git', False)) == bool(agent) or agent is not None and agent not in adapters.BY_ID:
@@ -253,10 +343,8 @@ def dispatch(args, output, home):
     output['data']['files'] = sorted({str(host_file(record)) if entry['role'] == 'host-hook' else
                                        str(common / 'config') if entry['role'] == 'git-config' else str(common / 'hooks' / entry['name'])
                                        for entry in changes} | ({str(home / 'integrations.json')} if before != after else set()))
-    if agent == 'codex':
-        output['data']['worktree_setup_command'] = shlex.join([record['interpreter'], str(Path(record['program']) / 'mask.py'),
-                                                             'integration', 'run', '--home', str(home), '--event', 'startup'])
-        output['data']['worktree_setup'] = 'Available for an existing Codex local-environment setup script; the script is preserved and not replaced.'
+    if enable and (agent == 'codex' or agent is None):
+        output['data'].update(worktree_setup(home, record))
     output['would_change'] = bool(changes) or before != after
     output['actions'] = [dict(kind=args.command, status='planned', role=entry['role'], entry=entry['name']) for entry in changes]
     if not output['dry_run'] and output['would_change']:

@@ -41,7 +41,12 @@ match. `register --rebind` reviews legacy migration or temporary UUID
 unavailability for an existing directory. Its preview lists the observations,
 controls and matching fleet aliases. See the
 [recovery procedure](../guides/recovery.md#device-number-changes-after-restart).
-Missing lock bindings are resolved without moving already locked selections.
+Registration and repair can complete a lock when removing just the new bindings
+from the declaration reproduces the previous selection digest. Existing rows keep
+their exact versions. Other mismatches refuse with `lock.stale` before review.
+A registered scope needs its declaration. Restore a missing lock before
+repairing existing moving selectors. A held skill with no lock row requires an
+exact commit selector, including on first registration.
 `install` can enroll a checkout automatically.
 
 `install` and `uninstall` change membership incrementally and reconcile deployment.
@@ -62,6 +67,11 @@ operation types require advanced inspection and an explicit recovery direction.
 `upgrade` resolves newer allowed
 versions then makes the selected installations ready, even when versions do not
 change. Missing required inputs are diagnosed before consumer mutation.
+
+`status --all` reports readiness for each root and an aggregate result. A missing
+link can fail `--check` while other roots remain ready. A pending machine operation
+blocks readiness across scopes. `list` reports observable links individually even
+when a collision blocks the plan. An unobservable target can report `unknown`.
 
 ## Optional upgrade commits
 
@@ -187,12 +197,13 @@ was replaced before release; no obsolete alias appears in help or capabilities.
 diverged or detached program checkouts are preserved and reported. Uncommitted
 changes the fast-forward does not touch stay in place (`program.preserved`);
 overlapping ones hold the program with `program.blocking_paths`, and
-`update --stash` moves only those into a new stash that MASK never applies. Install/upgrade
-perform this refresh when no successful refresh is recorded within 24 hours.
-`--no-update` skips that preliminary refresh; task-specific fetches remain allowed.
+`update --stash` moves only those into a new stash that MASK never applies.
+Only an explicit `update` can advance the local program. `install` and `upgrade`
+refresh tap catalogs when no successful refresh is recorded within 24 hours.
+`data.refresh` reports catalog effects even if the consumer task fails.
+`--no-update` skips that preliminary refresh. Task-specific fetches remain allowed.
 `--offline` forbids all network. Preview and approved-plan application never
-refresh. A program change re-executes before consumer planning. No cleanup runs
-automatically after upgrades.
+refresh. No cleanup runs automatically after upgrades.
 
 ## Cleanup and concurrency
 

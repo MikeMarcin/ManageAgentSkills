@@ -438,6 +438,13 @@ def render_ensure(data, output):
         lines.extend(f"  {clean(item.get('root'))}: {READINESS_WORDS.get(item.get('readiness'), clean(item.get('readiness')))}" for item in scopes)
     if data.get('event') not in (None, 'manual'):
         lines.append(f"  event: {clean(data['event'])}")
+    next_action = data.get('next_action') or {}
+    for key in ('argv', 'preview_argv', 'approval_argv'):
+        if next_action.get(key):
+            import shlex
+            lines.append('  ' + clean(shlex.join(next_action[key])))
+    if next_action.get('message'):
+        lines.append('  ' + clean(next_action['message']))
     if data.get('network') not in (None, 'none'):
         lines.append(f"  network: {clean(data['network'])}")
     for blocker in data.get('blockers', []) or []:
@@ -1097,6 +1104,10 @@ def render_integration(data, output):
         lines.append(f"  file: {clean(path)}")
     if data.get('worktree_setup_command'):
         lines.append(f"  worktree setup: {clean(data['worktree_setup_command'])}")
+    for entry in data.get('reusable_roles', []):
+        lines.append(f"  reusable roles: {clean(entry['coordinate'])} from {clean(entry['source_root'])}")
+        for role in entry.get('roles', []):
+            lines.append(f"    {clean(role['path'])} {clean(role['route'])} {clean(role['sha256'])}")
     return lines + action_lines(output, [data.get('root')] if data.get('root') else ()) + note(data) + plan_guard(data, output)
 
 
@@ -2051,7 +2062,7 @@ OPTION_HELP = {
     'replace': 'Replace only this named local bundle contribution; review exclusive removals',
     'workflow-profile': 'Check a declared role subset: SKILL=PROFILE (status --check)',
     'approve-plan': 'Approve the exact reviewed task, including its disclosed setup and replacements',
-    'no-update': 'Skip the preliminary program and catalog update; task-specific fetching remains allowed',
+    'no-update': 'Skip preliminary catalog refresh. Task-specific fetching remains allowed',
     'query': 'Text to find in skill names and descriptions',
     'json': 'Emit a structured result for scripts; never prompt',
     'debug': 'Include diagnostic details', 'help': 'Show this help', 'version': 'Show MASK version',

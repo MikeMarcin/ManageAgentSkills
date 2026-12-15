@@ -263,6 +263,22 @@
             "string",
             "null"
           ]
+        },
+        "reused_roles": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["root", "donor", "coordinate", "digest", "before"],
+            "properties": {
+              "root": {"type": "string"},
+              "donor": {"type": "string"},
+              "coordinate": {"type": "string", "pattern": "^[a-z0-9-]+/[a-z0-9-]+$"},
+              "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+              "before": {"type": ["string", "null"]}
+            }
+          }
         }
       }
     },

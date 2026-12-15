@@ -1,0 +1,10 @@
+{
+  "schema": "implement-rfc.reservation.v1",
+  "ids": [
+    "MASK-0159"
+  ],
+  "reserve_for": "worktree-native-roles",
+  "purpose": "",
+  "created": "2026-12-11T06:24:26.836631+00:00",
+  "base": "6ad9b7a2c2b727f7209d55c73a3dcd6090baaf6c"
+}

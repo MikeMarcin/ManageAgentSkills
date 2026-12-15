@@ -1,0 +1,10 @@
+{
+  "schema": "implement-rfc.reservation.v1",
+  "ids": [
+    "MASK-0160"
+  ],
+  "reserve_for": "review-fixes",
+  "purpose": "",
+  "created": "2026-12-13T00:21:18.813101+00:00",
+  "base": "e3c0c57ba4344e8d34625494e0409dc72ba98bbd"
+}

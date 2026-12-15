@@ -83,7 +83,7 @@ COMMANDS = {
     'plan': (False, False, [('project', 'value'), ('user', 'flag'), ('all', 'flag')]),
     'apply': (True, False, [('project', 'value'), ('user', 'flag'), ('all', 'flag')]),
     'ensure': (True, True, [('project', 'value'), ('user', 'flag'), ('all', 'flag'), ('event', 'value'), ('check', 'flag'), ('offline', 'flag'), ('allow-setup', 'repeat'), ('repair', 'flag'), ('workflow-profile', 'repeat')]),
-    'integration.approve': (True, False, [('project', 'value'), ('repository', 'value'), ('under', 'value'), ('linked-worktrees', 'flag'), ('inactive-branches', 'flag'), ('allow-locked-fetch', 'repeat')]),
+    'integration.approve': (True, False, [('project', 'value'), ('repository', 'value'), ('under', 'value'), ('linked-worktrees', 'flag'), ('inactive-branches', 'flag'), ('allow-locked-fetch', 'repeat'), ('reuse-roles', 'repeat')]),
     'integration.revoke': (True, False, [('project', 'value'), ('repository', 'value'), ('under', 'value')]),
     'integration.inspect': (False, False, [('project', 'value'), ('agent', 'value')]),
     'integration.enable': (True, False, [('project', 'value'), ('git', 'flag'), ('agent', 'value')]),
@@ -261,6 +261,25 @@ def selected_roots(args, state, *, all_default=False):
     return [root]
 
 
+def link_ignore_warnings(root, links):
+    """Ask Git about bounded groups of managed paths, preserving per-path results."""
+    paths = list(links)
+    for start in range(0, len(paths), 64):
+        batch = paths[start:start + 64]
+        indexed = core.git(root, 'ls-files', '-z', '--', *batch, optional=True, binary=True) or b''
+        tracked_paths = set(indexed.split(b'\0'))
+        raw = b''.join(os.fsencode(path) + b'\0' for path in batch)
+        ignored_paths = set((core.git(root, 'check-ignore', '--no-index', '-z', '--stdin',
+                                      input=raw, optional=True, binary=True) or b'').split(b'\0'))
+        for relative in batch:
+            path = os.fsencode(relative)
+            tracked = path in tracked_paths or any(item.startswith(path + b'/') for item in tracked_paths)
+            ignored = path in ignored_paths
+            if tracked or not ignored:
+                yield dict(code='project.link_ignore', message='Managed link is tracked or not ignored by Git.',
+                           details=dict(path=str(root / relative), tracked=tracked, ignored=ignored))
+
+
 def diagnostics(args, output, home):
     config = machine_config(home)
     state = core.state(core.read_json(home / 'state.json', 'state', default=core.empty_state()))
@@ -274,27 +293,33 @@ def diagnostics(args, output, home):
         workflow.identifier(skill, 'skill')
         workflow.identifier(profile, 'profile')
         profiles[skill] = profile
-    planned = fs.plan(config, state, roots, home=home, operation='ensure.check', workflow_profiles=profiles)
+    agent = getattr(args, 'workflow_agent', None)
+    if agent is not None and (agent not in adapters.BY_ID or not profiles):
+        core.fail('invocation.invalid', '--workflow-agent requires a supported agent and an explicit requirement profile.', 2)
+    planned = fs.plan(config, state, roots, home=home, operation='ensure.check', workflow_profiles=profiles, workflow_agent=agent)
+    drifted = set(planned.pop('drifted_roots'))
     fs.public_plan(planned, output)
     issues = list(planned['blockers']) + pending
-    try:
-        fs.pinned.verify_artifacts(planned['intent']['after_state'], [str(root) for root in roots], home)
-    except MaskError as error:
-        issues.append(error.as_dict())
+    verified = set()
+    planned_records = core.consumer_records(planned['intent']['after_state'])
+    for root in roots:
+        try:
+            fs.pinned.verify_record(planned_records[str(root)], home, verified)
+        except MaskError as error:
+            drifted.add(str(root))
+            issues.append(error.as_dict())
     drift = bool(planned['would_change'])
     # Declared prerequisites are observed with the links (RFC-MASK-0019 AC01); no package code runs and nothing is deployed here.
     output['data']['workflow'] = ensure_ops.scope_workflows(planned)
     unmet = ensure_ops.observe(planned)
     if unmet:
+        drifted.update(row['root'] for row in planned.get('workflow_readiness', [])
+                       if ensure_ops.observe({'workflow_readiness': [row]}))
         issues.append(MaskError('workflow.incomplete', 'Declared native roles or consumer inputs are not satisfied.', 7, details=dict(workflow=unmet)).as_dict())
     for root in roots:
         if not root.is_dir() or core.consumer_scope(state, root) == 'user':
             continue
-        for relative in state['projects'][str(root)]['links']:
-            tracked = core.git(root, 'ls-files', '--error-unmatch', '--', relative, optional=True) is not None
-            ignored = core.git(root, 'check-ignore', '--quiet', '--no-index', '--', relative, optional=True) is not None
-            if tracked or not ignored:
-                output['warnings'].append(dict(code='project.link_ignore', message='Managed link is tracked or not ignored by Git.', details=dict(path=str(root / relative), tracked=tracked, ignored=ignored)))
+        output['warnings'].extend(link_ignore_warnings(root, state['projects'][str(root)]['links']))
     # RFC-MASK-0022: an older identity spelling in the catalog still works, so it is reported, never an unhealthy machine.
     forges = dict(built_in=sorted(sources_ops.FORGE_HOSTS), machine=config.get('forge_hosts', []))
     stale = [dict(source=name, code='migration.identity_canonicalization', repository=config['sources'][name]['repository'],
@@ -308,7 +333,7 @@ def diagnostics(args, output, home):
     workflows = ensure_ops.scope_workflows(planned)
     records = core.consumer_records(state)
     output['data']['scope_readiness'] = [dict(root=str(root), scope=core.consumer_scope(state, root), workflow=workflows.get(str(root), 'not_declared'),
-        readiness='drifted' if issues or drift else 'ready_dev_link' if records[str(root)].get('mode') == 'dev-link' else 'ready_pinned') for root in roots]
+        readiness='drifted' if pending or str(root) in drifted else 'ready_dev_link' if records[str(root)].get('mode') == 'dev-link' else 'ready_pinned') for root in roots]
     output['data']['readiness'] = 'drifted' if issues or drift else 'ready_dev_link' if any(row['readiness'] == 'ready_dev_link' for row in output['data']['scope_readiness']) else 'ready_pinned'
     if getattr(args, 'check', False) and (issues or drift):
         core.fail('state.drift', 'Readiness check found actionable drift or health failures.', 7, **(dict(workflow=unmet) if unmet else {}))
@@ -690,7 +715,6 @@ def main(argv=None):
             if not [item for item in argv if item not in ('--json', '--debug')]:
                 argv = ['status', *argv]
             args = parser.parse_args(mask_cli.normalize(argv))
-            args.invocation_argv = argv
             if not hasattr(args, 'command'):
                 prefix = getattr(args, 'command_prefix', ())
                 members = mask_cli.subcommands(mask_cli.definitions(COMMANDS), prefix) if prefix else []
@@ -708,11 +732,6 @@ def main(argv=None):
                 visible = False
             with mask_progress.reporting(visible, f"Preparing {args.command.replace('.', ' ')}"):
                 mask_cli.dispatch(args, output, leaves)
-    except core.ProgramUpdated as updated:
-        # The updated program finishes this invocation on the same console; this process writes nothing of its own.
-        sys.stdout.flush()
-        sys.stderr.flush()
-        return subprocess.run(updated.command).returncode
     except MaskError as error:
         output.update(ok=False, error=error.as_dict())
         if output['transaction'] == 'not_needed':

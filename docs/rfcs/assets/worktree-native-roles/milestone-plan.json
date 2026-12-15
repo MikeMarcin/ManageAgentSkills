@@ -1,0 +1,40 @@
+{
+  "schema": "implement-rfc.milestone-plan.v1",
+  "id": "worktree-native-roles",
+  "scope": {
+    "rfcs": [
+      "RFC-DRAFT-0001"
+    ],
+    "issues": [
+      "MASK-0159"
+    ]
+  },
+  "milestones": [
+    {
+      "id": "worktree-role-preparation",
+      "outcome": "A locked worktree can prepare reviewed native role files automatically and the workflow can establish named dispatch on its active host.",
+      "work": [
+        {
+          "rfc": "RFC-DRAFT-0001",
+          "criteria": [
+            "RFC-DRAFT-0001-AC01",
+            "RFC-DRAFT-0001-AC02",
+            "RFC-DRAFT-0001-AC03",
+            "RFC-DRAFT-0001-AC04",
+            "RFC-DRAFT-0001-AC05"
+          ]
+        },
+        {
+          "issue": "MASK-0159"
+        }
+      ],
+      "depends_on": [],
+      "exit_criteria": [
+        "The public offline worktree event and reviewed role reuse satisfy RFC acceptance AC01 and AC02.",
+        "The prepared and desktop-managed worktree paths satisfy RFC acceptance AC03 and AC04.",
+        "Canonical preflight and Claude and Antigravity startup and named dispatch satisfy RFC acceptance AC05."
+      ],
+      "boundary": "MASK worktree preparation and the canonical AgentSkills preflight handoff, with the named host observations bound to exact candidate checkouts."
+    }
+  ]
+}

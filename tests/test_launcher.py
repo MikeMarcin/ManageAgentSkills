@@ -362,13 +362,17 @@ class LauncherTests(Fixture):
         self.assertEqual(self.git(program, 'rev-parse', 'HEAD'), candidate)
         self.assertFalse((self.home / 'pending.json').exists())
 
-    def test_background_refresh_waits_for_a_manual_review(self):
+    def test_only_explicit_update_requests_program_migration_review(self):
         program, author = self.program_checkout()
         self.init()
         before = self.git(program, 'rev-parse', 'HEAD')
         self.publish_schema(author, lambda schema: schema['properties'].update(fixture_note={'type': 'string'}))
         installed = self.program(program, 'install', 'alpha', '--project', self.project)
-        self.assertIn('update.review_required', [warning['code'] for warning in installed['warnings']])
+        self.assertTrue(installed['data']['refresh']['fetches']['agentskills']['ok'])
+        self.assertNotIn('program', installed['data']['refresh'])
+        self.assertEqual(self.git(program, 'rev-parse', 'HEAD'), before)
+        refused = self.program(program, 'update', code=4)
+        self.assertEqual(refused['error']['code'], 'confirmation.required')
         self.assertEqual(self.git(program, 'rev-parse', 'HEAD'), before)
 
     # The update checkout journal (mask_git.advance, mask_git.recover_git and the git branch of mask_fs.execute):

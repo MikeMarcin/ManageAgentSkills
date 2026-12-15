@@ -66,6 +66,9 @@ def execute(args, output, home, config, roots, before, candidate, prepare, *, de
     """The caller supplies frozen resolution; rechecks never resolve a newer candidate."""
     progress.phase('Checking selected installations')
     planned = candidate()
+    if planned['would_change'] and not planned['blockers'] and 'pinned' in planned['intent']:
+        # Check the same control transitions as recovery before offering a plan hash.
+        pinned.validate_observations(planned['intent'], home)
     rows = setup.proposals(planned, repair=True)
     preparation = dict(output['data'])
     try:
@@ -145,17 +148,18 @@ def restore(args, output, home, *, registering=False):
     declarations, locks, views = {}, {}, {}
     for root, scope in consumers:
         key = str(root)
-        declaration = c.read_json(c.declaration_path(root, scope, home), 'manifest', default={})
-        declaration = r.selection(declaration) if declaration else mask_task.fresh_declaration(config)
-        declarations[key] = declaration
+        raw = c.read_text(c.declaration_path(root, scope, home), 'manifest', missing=True)
+        declaration = r.selection(c.parse_json(raw, 'manifest')) if raw is not None else None
         previous = r.read_model(r.lock_path(root, scope, home), 'lock', missing=True)[0]
-        # Acquiring exact objects is preparation only, never a version upgrade.
-        if previous:
-            old = r.lock(previous)
-            for row in old['packages']:
+        mask_task.require_controls(records.get(key), declaration, previous)
+        declaration = declarations[key] = declaration or mask_task.fresh_declaration(config)
+        if previous is not None:
+            previous = r.restore_base(previous, declaration)
+            entries = r.approved(declaration, config)
+            for row in previous['packages']:
                 if c.kind(store.location(home, row['payload_digest'], row['id'])[0]) == 'directory':
                     continue
-                entry = r.approved(declaration, config)[row['source']]
+                entry = entries[row['source']]
                 if not store.exact_cached(home, row, entry):
                     if output['dry_run'] or getattr(args, 'offline', False) or getattr(args, 'expect_plan_hash', None):
                         c.fail('lock.resolution_required', 'The locked content is unavailable locally; run register or repair online before previewing.', 4)
@@ -164,25 +168,7 @@ def restore(args, output, home, *, registering=False):
                     output['data'].setdefault('acquisitions', []).append(dict(root=key, effects=effects))
                     mask_sources.acquire_exact(home, row['source'], entry, row['commit'], config['git_timeout_seconds'], effects,
                                                root if scope == 'project' else None)
-        # A complete valid lock can be used from verified store artifacts without a Git cache.
-        try:
-            locks[key] = r.lock(previous, declaration) if previous else None
-        except c.MaskError as error:
-            if error.code != 'lock.stale':
-                raise
-            locks[key] = None
-        if locks[key] is None:
-            old_rows = {r.coordinate(row): row for row in r.lock(previous)['packages']} if previous else {}
-            rows = []
-            for binding in declaration['skills']:
-                prior = old_rows.get(r.coordinate(binding))
-                if prior:
-                    rows.append(prior)
-                else:
-                    entry = r.approved(declaration, config)[binding['source']]
-                    rows.append(mask_task.resolve_row(home, declaration, binding, entry, config, args, output, views,
-                                                      root if scope == 'project' else None))
-            locks[key] = r.lock(dict(schema_version=1, resolver='mask-lock-v1', selection_digest=r.selection_digest(declaration), packages=rows), declaration)
+        locks[key] = mask_task.complete_lock(args, output, home, root, scope, config, declaration, previous, views)
     register = [str(root) for root in roots if str(root) not in c.consumer_records(state)] if registering else []
     user_root = next((root for root, scope in consumers if scope == 'user'), None)
     def candidate():

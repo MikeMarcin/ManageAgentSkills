@@ -12,12 +12,12 @@ class RefreshV2(PublicFixture):
         super().setUp()
         self.program_root, self.program_author = launcher_fixtures.LauncherTests.program_checkout(self)
 
-    def command(self, *args):
+    def command(self, *args, code=0):
         wrong_home = self.base / 'wrong-machine-home'
         run = subprocess.run([sys.executable, '-B', str(self.program_root / 'mask.py'), *map(str, args),
                               '--home', str(self.home), '--json'], cwd=self.project,
                              env=self.environment({'MASK_HOME': str(wrong_home)}), capture_output=True, encoding='utf-8', timeout=60)
-        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertEqual(run.returncode, code, run.stdout + run.stderr)
         self.assertEqual(run.stderr, '')
         self.assertFalse(wrong_home.exists(), 'explicit --home must also govern automatic refresh')
         return json.loads(run.stdout)
@@ -41,13 +41,22 @@ class RefreshV2(PublicFixture):
     def locked(self):
         return json.loads((self.project / '.mask.lock.json').read_text(encoding='utf-8'))['packages'][0]['commit']
 
-    def test_program_update_reexecutes_before_install(self):
+    def test_install_and_failure_refresh_only_catalogs_until_explicit_update(self):
+        before = self.git(self.program_root, 'rev-parse', 'HEAD')
         commit = self.publish_program()
-        result = self.command('install', 'alpha')
-        self.assertEqual(result['tool_version'], '0.3.1-fixture')
-        self.assertEqual(self.git(self.program_root, 'rev-parse', 'HEAD'), commit)
-        self.assertTrue((self.project / '.agents/skills/alpha').is_symlink())
+        refused = self.command('install', 'unknown-fixture-skill', code=4)
+        self.assertEqual(refused['error']['code'], 'skill.unknown')
+        self.assertTrue(refused['data']['refresh']['fetches']['agentskills']['ok'])
+        self.assertFalse((self.project / '.mask.json').exists())
+        self.assertEqual(self.git(self.program_root, 'rev-parse', 'HEAD'), before)
         self.assertTrue((self.home / 'refresh.json').is_file())
+        result = self.command('install', 'alpha')
+        self.assertEqual(result['tool_version'], '0.3.0')
+        self.assertTrue((self.project / '.agents/skills/alpha').is_symlink())
+        self.assertEqual(self.git(self.program_root, 'rev-parse', 'HEAD'), before)
+        self.assertEqual(self.command('update')['data']['program']['status'], 'updated')
+        self.assertEqual(self.git(self.program_root, 'rev-parse', 'HEAD'), commit)
+        self.assertEqual(self.command('list')['tool_version'], '0.3.1-fixture')
 
     def test_freshness_no_update_offline_and_reviewed_application(self):
         first = self.command('install', 'alpha')
