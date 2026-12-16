@@ -1,0 +1,10 @@
+{
+  "schema": "implement-rfc.reservation.v1",
+  "ids": [
+    "MASK-0161"
+  ],
+  "reserve_for": "update-auth-diagnostics",
+  "purpose": "",
+  "created": "2026-12-16T01:36:09.099191+00:00",
+  "base": "b8b86b385cb6f80d95ac22e9ab189c93d2736c67"
+}
