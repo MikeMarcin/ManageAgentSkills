@@ -1,5 +1,7 @@
 """Automatic refresh runs only against disposable program clones and local taps."""
 import json
+from pathlib import Path
+import shlex
 import subprocess
 import sys
 
@@ -40,6 +42,35 @@ class RefreshV2(PublicFixture):
 
     def locked(self):
         return json.loads((self.project / '.mask.lock.json').read_text(encoding='utf-8'))['packages'][0]['commit']
+
+    def test_update_explains_program_ssh_failure_alongside_successful_tap(self):
+        self.entrypoint = self.program_root / 'mask.py'
+        before = self.git(self.program_root, 'rev-parse', 'HEAD')
+        self.git(self.program_root, 'remote', 'set-url', 'origin', 'git@example.invalid:owner/ManageAgentSkills.git')
+        ssh = self.base / 'refuse signing.py'
+        ssh.write_text('import sys\n'
+                       'print("sign_and_send_pubkey: signing failed for ED25519 private-key-path from agent: agent refused operation", file=sys.stderr)\n'
+                       'sys.exit("git@example.invalid: Permission denied (publickey).")\n', encoding='utf-8')
+        env = dict(GIT_SSH_COMMAND=shlex.join([Path(sys.executable).as_posix(), ssh.as_posix()]), GIT_SSH_VARIANT='ssh')
+        machine = self.raw('update', '--json', env=env)
+        self.assertEqual((machine.returncode, machine.stderr), (5, ''), machine.stdout)
+        result = json.loads(machine.stdout)
+        self.assertEqual(result['error']['code'], 'git.auth_required')
+        self.assertEqual(result['error']['details']['operation'], 'fetch')
+        self.assertEqual(result['data']['program']['status'], 'failed')
+        self.assertTrue(result['data']['fetches']['agentskills']['ok'])
+        self.assertFalse(result['changed'])
+        human = self.human('update', env=env)
+        self.assertEqual((human.returncode, human.stdout), (5, ''), human.stderr)
+        self.assertIn('tap agentskills: fetched, nothing new', human.stderr)
+        self.assertIn('no deployment changes were applied', human.stderr)
+        self.assertIn('operation: fetch', human.stderr)
+        for text in (human.stderr, machine.stdout):
+            self.assertIn('ManageAgentSkills', text)
+            self.assertIn('SSH agent refused to sign', text)
+            self.assertIn('ssh-add -l', text)
+            self.assertNotIn('private-key-path', text)
+        self.assertEqual(self.git(self.program_root, 'rev-parse', 'HEAD'), before)
 
     def test_install_and_failure_refresh_only_catalogs_until_explicit_update(self):
         before = self.git(self.program_root, 'rev-parse', 'HEAD')

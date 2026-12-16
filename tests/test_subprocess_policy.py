@@ -114,9 +114,23 @@ class SubprocessTests(Fixture):
         with patch.object(c.subprocess, 'Popen', fake):
             with self.assertRaises(c.MaskError) as error: c.git(self.source, 'fetch')
         self.assertEqual(error.exception.code, 'git.auth_required')
+        self.assertIn('credential manager', error.exception.as_dict()['remediation'][0]['message'])
         self.assertNotIn('token-secret', str(error.exception.as_dict()))
         self.assertEqual(captured['GIT_TERMINAL_PROMPT'], '0')
         self.assertEqual(captured['GCM_INTERACTIVE'], 'never')
+
+    def test_git_failure_distinguishes_key_rejection_from_agent_refusal(self):
+        args = ('-c', 'http.extraHeader=secret', '-c', 'http.followRedirects=false', 'ls-remote', 'origin')
+        error = c.git_failure(args, b'Permission denied (publickey).')
+        self.assertEqual(error.code, 'git.auth_required')
+        self.assertEqual(error.details, {'operation': 'ls-remote'})
+        self.assertIn('SSH key', str(error))
+        self.assertNotIn('agent refused', str(error))
+        self.assertNotIn('secret', str(error.as_dict()))
+        signing = c.git_failure(('commit',), b'signing failed: agent refused operation')
+        self.assertEqual(signing.code, 'git.failed')
+        other = c.git_failure(('--literal-pathspecs', 'stash', 'push'), b'failure')
+        self.assertEqual((other.code, other.details), ('git.failed', {'operation': 'stash'}))
 
     def test_timeout_terminates_spawned_helper_tree(self):
         marker = self.base / 'helper-survived'

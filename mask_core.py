@@ -23,14 +23,15 @@ RESERVED = set(adapters.RESERVED_NAMES) | {'con', 'prn', 'aux', 'nul', 'clock$',
 
 
 class MaskError(Exception):
-    def __init__(self, code, message, exit_code=3, *, details=None, retryable=False):
+    def __init__(self, code, message, exit_code=3, *, details=None, retryable=False, remedy=None):
         super().__init__(message)
         self.code, self.exit_code = code, exit_code
         self.details, self.retryable = details or {}, retryable
+        self.remedy = remedy
 
     def as_dict(self):
         return dict(code=self.code, message=str(self), retryable=self.retryable, details=self.details,
-                    remediation=[dict(kind='inspect', message=REMEDIATION.get(self.code, REMEDIATION[None]))])
+                    remediation=[dict(kind='inspect', message=self.remedy or REMEDIATION.get(self.code, REMEDIATION[None]))])
 
 
 REMEDIATION = {
@@ -521,6 +522,25 @@ def peeled_commit(root, revision):
     return ask(root, 'rev-parse', '--verify', revision + '^{commit}', optional=True)
 
 
+def git_failure(args, stderr):
+    """Report the subcommand and a known cause without copying Git's stderr or configuration values."""
+    while args and args[0] in ('-c', '--literal-pathspecs'):
+        args = args[2:] if args[0] == '-c' else args[1:]
+    details = dict(operation=args[0] if args else '')
+    lower = stderr.lower()
+    # An agent can also refuse to sign a commit. Only diagnose an SSH login here.
+    if b'agent refused operation' in lower and b'sign_and_send_pubkey' in lower:
+        return MaskError('git.auth_required', 'Your SSH agent refused to sign the login request.', 5, details=details,
+                         remedy="Run 'ssh-add -l' to check loaded keys. Unlock your SSH agent or reload the key, then retry.")
+    if b'permission denied (publickey)' in lower:
+        return MaskError('git.auth_required', 'The Git server did not accept an SSH key.', 5, details=details,
+                         remedy="Run 'ssh-add -l' and check that the right key is registered with your Git host.")
+    if b'authentication failed' in lower or b'could not read username' in lower:
+        return MaskError('git.auth_required', 'Git could not sign in without prompting.', 5, details=details,
+                         remedy='Sign in to your Git host through your Git credential manager, then retry.')
+    return MaskError('git.failed', 'Git operation failed.', 5, details=details)
+
+
 def git(root, *args, timeout=30, optional=False, binary=False, mutating=False, inspect_hooks=False,
         max_output=16 * 1024 * 1024, monitor=None, index=None, commit_hooks=False, input=None):
     selectors = {'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY',
@@ -549,9 +569,7 @@ def git(root, *args, timeout=30, optional=False, binary=False, mutating=False, i
     command = ['git', *hook_options, '-c', 'core.fsmonitor=false', '-C', str(root), *args]
     returncode, stdout, stderr = contained_run(command, environment, timeout=timeout, max_output=max_output, monitor=monitor, input=input)
     if returncode and not optional:
-        lower = stderr.lower()
-        auth = any(token in lower for token in (b'authentication failed', b'could not read username', b'permission denied (publickey)'))
-        fail('git.auth_required' if auth else 'git.failed', 'Noninteractive Git authentication failed.' if auth else 'Git operation failed.', 5, operation=args[0] if args else '')
+        raise git_failure(args, stderr)
     if returncode:
         return None
     return stdout if binary else stdout.decode('utf-8', errors='replace').strip()

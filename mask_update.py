@@ -63,7 +63,7 @@ def fetch_all(args, output, home):
             failed[name] = error
     if failed:
         first = next(iter(failed.values()))
-        raise c.MaskError(first.code, str(first), first.exit_code, details=dict(first.details, failed=sorted(failed)))
+        raise c.MaskError(first.code, str(first), first.exit_code, details=dict(first.details, failed=sorted(failed)), remedy=first.remedy)
 
 
 # A program checkout in one of these states is somebody's deliberate work, not a failed refresh: say so and still fetch the taps.
@@ -93,6 +93,9 @@ def refresh(args, output, home, root):
         elif error.code not in PROGRAM_HELD and not error.code.startswith('git.'):
             raise
         else:
+            if error.code == 'git.auth_required' and error.details.get('operation') == 'fetch':
+                error = c.MaskError(error.code, f'Could not fetch MASK updates from ManageAgentSkills (origin). {error}',
+                                    error.exit_code, details=error.details, remedy=error.remedy)
             program = dict(status='held' if error.code in PROGRAM_HELD else 'failed', reason=PROGRAM_HELD.get(error.code, str(error)), code=error.code)
             if error.code == 'source.dirty' and not error.details.get('blocking_paths'):
                 program['reason'] = 'a Git merge, rebase, cherry-pick or revert is in progress in this checkout'
