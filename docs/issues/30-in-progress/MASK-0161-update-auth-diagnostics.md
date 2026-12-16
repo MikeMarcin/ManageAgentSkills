@@ -2,7 +2,7 @@
 schema: "implement-rfc.card.v1"
 id: "MASK-0161"
 title: "Explain Git authentication failures during mask update"
-status: "Ready"
+status: "In Progress"
 rfcs: []
 depends_on: []
 ---
