@@ -142,3 +142,32 @@ The configuration command and the filesystem check leave host loading
 `not_verified`. Use the active session’s native role selector and launch by name.
 If a Codex desktop build loads roles before setup finishes, prepare the checkout
 first and open a new thread on it as an existing project.
+
+### T3 Code worktrees
+
+T3 Code runs a project script when it creates a worktree. Approve the
+repository's linked worktrees once from its main checkout. Add `--reuse-roles`
+for each skill that generates roles, as above.
+
+```sh
+mask integration approve --project . --linked-worktrees --dry-run --json
+mask integration approve --project . --linked-worktrees --approve-plan RETURNED_HASH --json
+```
+
+Then add a project script in T3 Code with **Run on worktree create** enabled:
+
+```sh
+mask integration run --event worktree-setup --offline --json
+```
+
+Scripts are T3 Code settings on each machine, not repository files. Each person
+adds the script to their own project. If `mask` is not on the PATH that T3 Code
+uses, give the absolute path to the Python interpreter and `mask.py`. Without
+the approval, the script stops with `integration.approval_required` and changes
+nothing.
+
+Claude Code and Antigravity have no comparable step when they create a worktree.
+Claude Code's `WorktreeCreate` hook replaces worktree creation instead of
+following it. Run `mask register` in those worktrees, or start Claude Code with
+`mask launch --agent claude`. Avoid Git hooks for this purpose. They run after
+every checkout, commit, merge and rebase, whichever tool runs Git.
