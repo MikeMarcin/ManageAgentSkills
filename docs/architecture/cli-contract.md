@@ -121,6 +121,16 @@ setup scripts/inputs/interpreter and observed replacement bytes. No declaration,
 lock, registration or deployment changes occur before approval. Cache preparation
 may remain after refusal and is reported separately.
 
+For a source checkout with a previous linked-worktree role approval,
+`register`, `repair` and `upgrade` can include `integration.refresh_roles`
+in `data.review.actions` alongside setup. The plan binds the existing
+approval, new inputs, exact expected role set and lock. Only a matching
+verified publication updates that approval. Applied refreshes appear in
+`actions`, and a differing output leaves the previous approval intact with
+an `integration.refresh_skipped` warning. Automatic events never refresh
+approvals. A blocked event can report `data.role_reuse_mismatches` with the
+source root, coordinate, differing fields and changed input paths.
+
 Ordinary owned effects need no prompt. Local `--dry-run` never fetches, writes
 or runs setup. Fleet previews may contact enrolled peers/Git and retain exact
 granted content in device caches/stores outside discovery, as reported in the

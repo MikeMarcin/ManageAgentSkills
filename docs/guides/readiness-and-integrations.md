@@ -138,6 +138,17 @@ Use destination-local setup for generated definitions that contain its checkout 
 Edited or conflicting destinations stay subject to normal repair review. Revoke the
 source’s grant to end reuse. Explicit `cleanup` can reclaim unreferenced reviewed bytes.
 
+When a declared input changes, run `mask repair` in the **source checkout**.
+For example, adding an RFC to a project's link inventory can change
+`project.json` while leaving every role definition identical. If setup is
+needed, the review for `repair`, `register` or `upgrade` includes a conditional
+refresh for previously approved sets whose only difference is the inputs.
+Review the new inputs and expected role hashes with `--dry-run --json`.
+MASK updates the saved set only after successful setup reproduces the exact
+expected files and lock. The previous input version then stops matching.
+If the role files, package or targets change, review a fresh
+`integration approve --linked-worktrees --reuse-roles` plan as shown above.
+
 The configuration command and the filesystem check leave host loading
 `not_verified`. Use the active session’s native role selector and launch by name.
 If a Codex desktop build loads roles before setup finishes, prepare the checkout
@@ -145,13 +156,14 @@ first and open a new thread on it as an existing project.
 
 ### T3 Code worktrees
 
-T3 Code runs a project script when it creates a worktree. Approve the
-repository's linked worktrees once from its main checkout. Add `--reuse-roles`
-for each skill that generates roles, as above.
+T3 Code runs a project script when it creates a worktree. Start in the
+prepared main checkout. For a project with ignored `implement-rfc` roles,
+include the role set in the approval. Repeat `--reuse-roles` for other
+generators. Omit it for projects without generated roles.
 
 ```sh
-mask integration approve --project . --linked-worktrees --dry-run --json
-mask integration approve --project . --linked-worktrees --approve-plan RETURNED_HASH --json
+mask integration approve --project . --linked-worktrees --reuse-roles implement-rfc --dry-run --json
+mask integration approve --project . --linked-worktrees --reuse-roles implement-rfc --approve-plan RETURNED_HASH --json
 ```
 
 Then add a project script in T3 Code with **Run on worktree create** enabled:
@@ -165,6 +177,15 @@ adds the script to their own project. If `mask` is not on the PATH that T3 Code
 uses, give the absolute path to the Python interpreter and `mask.py`. Without
 the approval, the script stops with `integration.approval_required` and changes
 nothing.
+
+If the setup terminal reports `workflow.incomplete`, check
+`data.role_reuse_mismatches` for the source checkout, differing fields and
+changed input paths. If the source and new worktree should agree, repair the
+source and check its approved set with `mask integration inspect --project . --json`.
+If the source was already repaired with an older MASK, repeat the explicit
+role-set approval above. Rerun the setup command in the new worktree.
+For a deliberately different branch, use the destination's `data.next_action`
+to review local setup instead.
 
 Claude Code and Antigravity have no comparable step when they create a worktree.
 Claude Code's `WorktreeCreate` hook replaces worktree creation instead of

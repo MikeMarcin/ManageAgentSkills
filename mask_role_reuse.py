@@ -189,7 +189,86 @@ def listed(root, policy, home):
     return result
 
 
-def matching(root, policy, home, plan):
+def refresh_proposals(home, planned, rows):
+    """Include only existing grants on the checkout running reviewed setup."""
+    from mask_ensure import policy
+    sources = {(row['root'], row['coordinate']) for row in rows
+               if row['state'] == 'proposed' and row['scope'] == 'project'}
+    if not sources or planned['blockers']:
+        return []
+    try:
+        grants = policy(home)
+    except c.MaskError:
+        # Explicit setup remains usable without a valid automatic-readiness policy.
+        return []
+    proposals = []
+    for root, coordinate in sorted(sources):
+        grant = grants['approvals'].get(root, {})
+        digest = grant.get('reusable_roles', {}).get(coordinate)
+        if not digest or root not in dict(donors(Path(root), grants)):
+            continue
+        try:
+            bundle = load(location(home, digest), digest)
+        except c.MaskError:
+            continue  # An unavailable set needs a fresh, explicit approval.
+        record = planned['intent']['after_state']['projects'][root]
+        selected = selection(Path(root), record, coordinate.split('/')[1], home, planned.get('package_views'))
+        if selected is None:
+            continue
+        facts = selected[0]
+        inputs = facts['inputs']
+        if inputs == bundle['facts']['inputs'] or facts != dict(bundle['facts'], inputs=inputs):
+            continue
+        # Predict only the input digests in the new lock. Never publish this
+        # prediction. The actual setup must reproduce the entire reviewed set.
+        lock = c.parse_json(bundle['lock'], 'workflow')
+        lock['inputs'] = {row['id']: row['sha256'] for row in inputs}
+        expected = dict(bundle, facts=facts, lock=c.text_json(lock))
+        proposals.append(dict(kind='integration.refresh_roles', status='conditional', root=root,
+                              common_dir=grant['common_dir'], approval_digest=c.digest(grant),
+                              coordinate=coordinate, previous_digest=digest, **public(expected)))
+    return proposals
+
+
+def refresh_after_setup(home, proposals, output):
+    """Under the writer lock, publish verified source bytes only on an exact match."""
+    from mask_ensure import validate_policy
+    path = home / 'integration.json'
+    before = c.read_text(path, 'integration')
+    grants = validate_policy(c.parse_json(before, 'integration'))
+    state = c.state(c.read_json(home / 'state.json', 'state'))
+    verified = []
+    for proposal in proposals:
+        root, coordinate = proposal['root'], proposal['coordinate']
+        grant = dict(donors(Path(root), grants)).get(root)
+        if grant is None or c.digest(grant) != proposal['approval_digest']:
+            c.fail('plan.stale', 'Linked worktree approval changed during setup.', 4, root=root)
+        try:
+            bundle = observe(Path(root), [coordinate], state, home)[coordinate]
+        except c.MaskError as error:
+            if error.code != 'integration.reuse_unavailable':
+                raise
+            bundle = None
+        if bundle is None or c.digest(bundle) != proposal['digest']:
+            message = (f'Kept the previous linked worktree approval for {coordinate}. '
+                       f'From the source checkout, review the new set with '
+                       f'mask integration approve --project . --linked-worktrees --reuse-roles {coordinate} --dry-run --json')
+            output['warnings'].append(dict(code='integration.refresh_skipped', root=root, coordinate=coordinate, message=message))
+            continue
+        verified.append((proposal, bundle))
+    if not verified:
+        return
+    for proposal, bundle in verified:
+        coordinate = proposal['coordinate']
+        save(home, {coordinate: bundle})
+        grants['approvals'][proposal['root']]['reusable_roles'][coordinate] = proposal['digest']
+    c.atomic_text(path, c.text_json(grants), before)
+    for proposal, _ in verified:
+        output['actions'].append(dict(kind=proposal['kind'], status='applied', root=proposal['root'],
+                                      coordinate=proposal['coordinate'], digest=proposal['digest']))
+
+
+def matching(root, policy, home, plan, mismatches):
     """Yield only complete sets with safe destinations. The normal planner arbiters producers."""
     from mask_ensure import authorized
     if not authorized(root, policy):
@@ -204,6 +283,13 @@ def matching(root, policy, home, plan):
                 continue
             selected = selection(root, record, skill, home, plan.get('package_views'))
             if not matches(bundle, selected, coordinate):
+                if selected and resolve.coordinate(selected[0]['package']) == coordinate:
+                    current, previous = selected[0], bundle['facts']
+                    fields = sorted(key for key in current if current[key] != previous.get(key))
+                    changed = [row['path'] for row in current['inputs'] if row not in previous.get('inputs', [])]
+                    if fields:
+                        mismatches.append(dict(root=str(root), source_root=donor, coordinate=coordinate,
+                                               fields=fields, changed_inputs=changed))
                 continue
             before = local_lock(root, selected[2])
             if before not in (None, bundle['lock']):
@@ -254,8 +340,9 @@ def local_lock(root, contract):
 def replan(base, policy, home, roots, make_plan):
     selected = {}
     ambiguous = set()
+    mismatches = []
     for root in roots:
-        for entry, bundle in matching(root, policy, home, base):
+        for entry, bundle in matching(root, policy, home, base, mismatches):
             key = (entry['root'], entry['coordinate'])
             existing = selected.setdefault(key, (entry, bundle))
             if existing[0]['digest'] != entry['digest']:
@@ -273,10 +360,17 @@ def replan(base, policy, home, roots, make_plan):
                    for report in fresh['workflow_readiness'] for skill in report['skills']}
         rejected = [key for key in selected if not reports.get(key, {}).get('complete')]
         if not rejected:
-            return fresh, list(selected.values())
+            base = fresh
+            break
         for key in rejected:
             del selected[key]
-    return base, []
+    if mismatches:
+        incomplete = {(report['root'], skill.get('package', {}).get('coordinate'))
+                      for report in base['workflow_readiness'] for skill in report['skills'] if not skill['complete']}
+        misses = [row for row in mismatches if (row['root'], row['coordinate']) in incomplete]
+        if misses:
+            base['role_reuse_mismatches'] = misses
+    return base, list(selected.values())
 
 
 def pending_sets(pending, policy, home):

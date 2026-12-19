@@ -11,11 +11,16 @@ import mask_resolve as r
 import mask_setup as setup
 import mask_store as store
 import mask_progress as progress
+import mask_role_reuse as reuse
 
 
-def review(args, output, planned, rows):
+def review(args, output, planned, rows, *, home=None):
     """Consent covers the entire task before any consumer effect, including registration."""
     significant = [setup.disclosure(row) for row in rows if 'fingerprint' in row]
+    refreshes = []
+    if home is not None and args.command in ('register', 'repair', 'upgrade'):
+        refreshes = reuse.refresh_proposals(home, planned, rows)
+        significant.extend(refreshes)
     replacements = {}
     for entry in planned.get('workflow_readiness', []):
         for skill in entry['skills']:
@@ -60,6 +65,7 @@ def review(args, output, planned, rows):
     for row in rows:
         if 'fingerprint' in row:
             row.update(state='granted', granted_by=how or 'command')
+    return refreshes
 
 
 def execute(args, output, home, config, roots, before, candidate, prepare, *, details=None):
@@ -72,7 +78,7 @@ def execute(args, output, home, config, roots, before, candidate, prepare, *, de
     rows = setup.proposals(planned, repair=True)
     preparation = dict(output['data'])
     try:
-        review(args, output, planned, rows)
+        refreshes = review(args, output, planned, rows, home=home)
     finally:
         for key, value in preparation.items():
             output['data'].setdefault(key, value)
@@ -88,7 +94,7 @@ def execute(args, output, home, config, roots, before, candidate, prepare, *, de
         fresh = candidate()
         fresh_rows = setup.proposals(fresh, repair=True)
         preview = dict(output, dry_run=True, data={}, actions=[], warnings=[])
-        review(args, preview, fresh, fresh_rows)
+        review(args, preview, fresh, fresh_rows, home=home)
         if fresh['plan_hash'] != planned['plan_hash']:
             c.fail('plan.stale', 'The task changed during review; no consumer changes were applied.', 4)
     progress.phase('Preparing locked skill content')
@@ -101,7 +107,7 @@ def execute(args, output, home, config, roots, before, candidate, prepare, *, de
         fresh = candidate()
         fresh_rows = setup.proposals(fresh, repair=True)
         preview = dict(output, dry_run=True, data={}, actions=[], warnings=[])
-        review(args, preview, fresh, fresh_rows)
+        review(args, preview, fresh, fresh_rows, home=home)
         if fresh['plan_hash'] != planned['plan_hash']:
             c.fail('plan.stale', 'The task changed during preparation; no consumer changes were applied.', 4)
         progress.phase('Applying skill links and version locks')
@@ -121,8 +127,10 @@ def execute(args, output, home, config, roots, before, candidate, prepare, *, de
         progress.phase('Verifying final readiness')
         final = replan()
         output['data']['workflow_readiness'] = final.get('workflow_readiness', [])
-    import mask_ensure
-    mask_ensure.final_status(output, ran=any(row['state'] == 'published' for row in rows))
+        import mask_ensure
+        mask_ensure.final_status(output, ran=any(row['state'] == 'published' for row in rows))
+        if refreshes:
+            reuse.refresh_after_setup(home, refreshes, output)
 
 
 def restore(args, output, home, *, registering=False):

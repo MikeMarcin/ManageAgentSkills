@@ -29,6 +29,8 @@ for role in json.loads(args.request_file.read_text())['native_roles']:
         name, text = name + '.toml', 'name = "%s"\\nmodel = "fixture-model"\\n' % name
     else:
         name, text = name + '.md', '---\\nname: %s\\nmodel: inherit\\n---\\nFixture only.\\n' % name
+    if (args.repo_root / 'optional.txt').is_file():
+        text += '# different generated definition\\n'
     (directory / name).write_text(text, encoding='utf-8')
 """
 
@@ -95,6 +97,91 @@ class WorktreeRolesTests(PublicFixture):
         return {file.relative_to(root).as_posix(): file.read_bytes()
                 for pattern in ('.*/agents/*', '.mask/generated/*/native-roles.lock.json')
                 for file in root.glob(pattern)}
+
+    def test_reviewed_source_repair_refreshes_identical_roles_for_new_worktrees(self):
+        self.approve('implement-rfc', 'alpha')
+        self.write_json(self.project / 'settings.json', {'route': 'test', 'links': ['new.md']})
+        self.git(self.project, 'commit', '-am', 'Update project bookkeeping')
+        sibling = self.sibling('new worktree')
+        refused = self.run_event(sibling, '--dry-run')
+        self.assertEqual(refused['error']['code'], 'workflow.incomplete')
+        self.assertEqual(refused['data']['next_action']['command'], 'register')
+        self.assertEqual(refused['data']['role_reuse_mismatches'], [
+            dict(root=str(sibling), source_root=str(self.project), coordinate=TAP + '/' + skill,
+                 fields=['inputs'], changed_inputs=['settings.json']) for skill in ('alpha', 'implement-rfc')])
+        self.assertFalse(any(a['kind'] == 'integration.refresh_roles'
+                             for a in refused['data']['next_action']['preview']['review']['actions']))
+        human = self.human('integration', 'run', '--event', 'worktree-setup', '--offline', '--dry-run', cwd=sibling)
+        self.assertEqual(human.returncode, 4)
+        self.assertIn('differs in settings.json', human.stderr)
+        repair = ('repair', '--project', self.project, '--offline')
+        preview = self.assert_ok(self.machine(*repair, '--dry-run'))
+        refreshes = [a for a in preview['review']['actions'] if a['kind'] == 'integration.refresh_roles']
+        self.assertEqual(len(refreshes), 2)
+        self.assertIn('linked worktrees', self.human(*repair, '--dry-run').stdout)
+        self.assertEqual(self.machine(*repair)['error']['code'], 'confirmation.required')
+        self.assertEqual(self.run_event(sibling, '--dry-run')['error']['code'], 'workflow.incomplete')
+        self.assertEqual(len(self.launches()), 2)
+        repaired = self.machine(*repair, '--approve-plan', preview['plan_hash'])
+        self.assert_ok(repaired)
+        self.assertEqual(len([a for a in repaired['actions'] if a['kind'] == 'integration.refresh_roles']), 2)
+        self.assertEqual(len(self.launches()), 4)
+        prepared = self.assert_ok(self.run_event(sibling))
+        self.assertEqual({r['digest'] for r in prepared['reused_roles']}, {a['digest'] for a in refreshes})
+        self.assertEqual(self.native(sibling), self.native(self.project))
+        self.assertFalse(self.run_event(sibling)['changed'])
+        self.assertEqual(len(self.launches()), 4)
+
+    def test_only_previously_selected_sets_refresh_during_upgrade(self):
+        self.approve('implement-rfc')
+        self.write_json(self.project / 'settings.json', {'links': ['new.md']})
+        self.git(self.project, 'commit', '-am', 'Update project bookkeeping')
+        result = self.apply('upgrade', '--project', self.project, '--offline')
+        approved = [a['coordinate'] for a in result['review']['actions'] if a['kind'] == 'integration.refresh_roles']
+        self.assertEqual(approved, [TAP + '/implement-rfc'])
+        root = self.sibling('partly approved')
+        event = self.run_event(root)
+        self.assertEqual(event['error']['code'], 'workflow.incomplete')
+        self.assertEqual([row['coordinate'] for row in event['data']['reused_roles']], approved)
+        self.assertTrue((root / '.codex/agents/rfc-implementer.toml').is_file())
+        self.assertFalse((root / '.codex/agents/alternate-role.toml').exists())
+        self.assertEqual(len(self.launches()), 4)
+
+    def test_package_change_requires_separate_review_even_with_identical_roles(self):
+        self.approve('implement-rfc', 'alpha')
+        with (self.source / 'skills/alpha/SKILL.md').open('a') as skill:
+            skill.write('New documentation.\n')
+        self.publish('Update package documentation')
+        self.assert_ok(self.machine('tap', 'fetch', TAP))
+        self.write_json(self.project / 'settings.json', {'links': ['new.md']})
+        plan = self.assert_ok(self.machine('upgrade', 'alpha', '--offline', '--dry-run'))
+        self.assertEqual([a['coordinate'] for a in plan['review']['actions'] if a['kind'] == 'integration.refresh_roles'],
+                         [TAP + '/implement-rfc'])
+        self.assertEqual(len(self.launches()), 2)
+
+    def test_source_refresh_never_approves_different_output_or_survives_revocation(self):
+        old = self.approve('implement-rfc', 'alpha')['reusable_roles']
+        (self.project / 'optional.txt').write_text('change output')
+        self.git(self.project, 'add', 'optional.txt')
+        self.git(self.project, 'commit', '-m', 'Change role inputs')
+        repair = ('repair', '--project', self.project, '--offline')
+        preview = self.assert_ok(self.machine(*repair, '--dry-run'))
+        self.apply('integration', 'revoke', '--project', self.project)
+        self.assertEqual(self.machine(*repair, '--approve-plan', preview['plan_hash'])['error']['code'], 'plan.stale')
+        self.assertEqual(len(self.launches()), 2)
+        (self.project / 'optional.txt').unlink()
+        self.approve('implement-rfc', 'alpha')
+        self.git(self.project, 'restore', 'optional.txt')
+        plan = self.assert_ok(self.machine(*repair, '--dry-run'))
+        applied = self.machine(*repair, '--approve-plan', plan['plan_hash'])
+        self.assert_ok(applied)
+        self.assertIn('integration.refresh_skipped', [w['code'] for w in applied['warnings']])
+        current = self.assert_ok(self.machine('integration', 'inspect', '--project', self.project))
+        self.assertEqual([r['digest'] for r in current['reusable_roles']], [r['digest'] for r in old])
+        sibling = self.sibling('different output')
+        self.assertEqual(self.run_event(sibling)['error']['code'], 'workflow.incomplete')
+        self.assertFalse(self.native(sibling))
+        self.assertEqual(len(self.launches()), 4)
 
     def test_exact_sets_prepare_without_scripts_and_repeat_is_noop(self):
         self.approve('implement-rfc')

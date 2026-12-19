@@ -153,6 +153,7 @@ def actions(output):
 
 ACTION_NOUNS = {'link.create': ('link', 'created'), 'link.remove': ('link', 'removed'), 'link.replace': ('link', 'replaced'),
                 'artifact.materialize': ('project skill artifact', 'prepared'),
+                'integration.refresh_roles': ('linked worktree approval', 'refreshed'),
                 'discovery_manifest.write': ('manifest', 'written'), 'discovery_manifest.remove': ('manifest', 'removed'),
                 'native_role.write': ('role file', 'written'), 'retired_file.remove': ('retired file', 'removed')}
 QUIET_ACTIONS = ('state.record', 'declaration.write', 'declaration.create', 'lock.write', 'native_role_lock.write')  # Bookkeeping, not news.
@@ -1565,9 +1566,12 @@ def task_review(proposal, output, *, details=False):
     roots = proposal.get('scope', [])
     rows = {root: dict(root=root, links=0, controls=0, setup=[]) for root in roots}
     ordered_roots = sorted(roots, key=len, reverse=True)
-    shared, exact = {}, []
+    shared, exact, refreshes = {}, [], []
     for action in proposal.get('actions', []):
         kind = action.get('kind')
+        if kind == 'integration.refresh_roles':
+            refreshes.append(action)
+            continue
         if kind == 'setup.run':
             key = (action.get('coordinate'), action.get('path'), str(action.get('interpreter')),
                    action.get('fingerprint'), tuple(action.get('native_roles') or []))
@@ -1587,7 +1591,7 @@ def task_review(proposal, output, *, details=False):
         else:
             exact.append(action)
     if not details:
-        return compact_task_review(output, rows, shared, exact)
+        return compact_task_review(output, rows, shared, exact, refreshes)
     lines = [f"{output['command'].replace('.', ' ').capitalize()}: review {plural(len(roots), 'location')}", '']
     bundle = output['data'].get('bundle_changes')
     if bundle:
@@ -1645,11 +1649,24 @@ def task_review(proposal, output, *, details=False):
             lines.append(f"    {clean(verb)} {clean(action.get('path') or action.get('root'))}")
     if shared:
         lines.append('  Setup runs package code with your user permissions.')
-    lines += ['', '  Approval applies only to this task.']
+    lines.extend(refresh_review(refreshes, details=True))
     return '\n'.join(lines) + '\n'
 
 
-def compact_task_review(output, rows, shared, exact):
+def refresh_review(refreshes, *, details=False):
+    if not refreshes:
+        return ['', '  Approval applies only to this task.']
+    lines = ['', '  Update the saved approval for linked worktrees only if setup reproduces the same role files.']
+    for item in refreshes:
+        lines.append(f"    {clean(item['coordinate'])} in {clean(item['root'])}")
+        if details:
+            lines.append(f"      Git directory {clean(item['common_dir'])}, package {clean(item['package']['commit'])}")
+            lines.extend(f"      {clean(row['path'])}  {clean(row['sha256'] or row['state'])}" for row in item['inputs'])
+            lines.extend(f"      {clean(row['path'])}  {clean(row['sha256'])}  {clean(row['route'])}" for row in item['roles'])
+    return lines
+
+
+def compact_task_review(output, rows, shared, exact, refreshes):
     roots, data = list(rows), output['data']
     lines = [f"{output['command'].replace('.', ' ').capitalize()}: review {plural(len(roots), 'location')}", '']
     consumers = [row for row in data.get('consumers', []) if row['root'] in rows]
@@ -1721,7 +1738,7 @@ def compact_task_review(output, rows, shared, exact):
         for action in exact:
             verb = 'back up and replace' if action.get('kind') == 'file.backup_replace' else ACTION_VERBS.get(action.get('kind'), action.get('kind'))
             lines.append(f"    {clean(verb)} {clean(action.get('path') or action.get('root'))}")
-    lines += ['', '  Approval applies only to this task.']
+    lines.extend(refresh_review(refreshes))
     if output['dry_run']:
         lines.append('  Full details: repeat this preview with --json.')
     return '\n'.join(lines) + '\n'
@@ -1813,6 +1830,11 @@ def render_error(output):
         lines.extend(stash_lines(data['stash']))
     if output.get('data', {}).get('confirmation') and error['code'].startswith('confirmation.'):
         lines.extend(render_confirmation(output['data']['confirmation'], output).rstrip('\n').split('\n')[1:])
+    for miss in data.get('role_reuse_mismatches', []):
+        differences = [key.replace('_', ' ') for key in miss['fields'] if key != 'inputs']
+        differences.extend(miss['changed_inputs'] or (['inputs'] if 'inputs' in miss['fields'] else []))
+        lines.append(f"  Cannot reuse {clean(miss['coordinate'])} from {clean(miss['source_root'])}. "
+                     f"The checkout differs in {joined(differences)}.")
     lines.extend(workflow_lines(data, verb='can be restored from'))
     lines.extend(setup_lines(data))
     lines.extend(backup_lines(data))
