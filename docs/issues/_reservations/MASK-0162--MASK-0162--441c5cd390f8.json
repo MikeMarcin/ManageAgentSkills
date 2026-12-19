@@ -1,0 +1,10 @@
+{
+  "schema": "implement-rfc.reservation.v1",
+  "ids": [
+    "MASK-0162"
+  ],
+  "reserve_for": "t3-worktree-role-refresh",
+  "purpose": "",
+  "created": "2026-12-19T01:42:25.103371+00:00",
+  "base": "a968cc6c7299f5a35d8ef3dc8edd37b3d62b1a51"
+}
