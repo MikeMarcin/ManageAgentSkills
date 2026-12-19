@@ -2,7 +2,7 @@
 schema: "implement-rfc.card.v1"
 id: "MASK-0162"
 title: "Keep linked worktree role reuse current after reviewed source setup"
-status: "Ready"
+status: "In Progress"
 rfcs: []
 depends_on: []
 ---
