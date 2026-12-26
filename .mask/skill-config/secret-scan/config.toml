@@ -1,0 +1,9 @@
+# Existing rejection tests intentionally use these literal fake passwords.
+# Keep the exception at the intersection of this rule, these files and values.
+[[allowlists]]
+description = "Synthetic URI passwords in source rejection fixtures"
+targetRules = ["generic-credential-uri"]
+condition = "AND"
+paths = ['''^tests/test_(tap_identity|sources|ensure)\.py$''']
+regexTarget = "secret"
+regexes = ['''^(secret|token|TOPSECRET)$''']

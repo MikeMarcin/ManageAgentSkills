@@ -79,6 +79,19 @@
       "source": "agentskills"
     },
     {
+      "commit": "855fcf13f0df0ea809007402961dae840db3fb53",
+      "git_object_format": "sha1",
+      "id": "secret-scan",
+      "metadata_digest": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+      "path": "skills/secret-scan",
+      "payload_digest": "sha256:45079c57d2e7129e0fcff447e5927e2df61f8e79e5d6364ac37c897378b24899",
+      "repository": "https://github.com/MikeMarcin/AgentSkills.git",
+      "selector": {
+        "ref": "refs/heads/main"
+      },
+      "source": "agentskills"
+    },
+    {
       "commit": "88bd643fc431999c29df599100e3306124154e72",
       "git_object_format": "sha1",
       "id": "wizard",
@@ -107,5 +120,5 @@
   ],
   "resolver": "mask-lock-v1",
   "schema_version": 1,
-  "selection_digest": "sha256:723ebe0e8ef679ba3953726268e097cae99e6961a5db6fde769febc40c471010"
+  "selection_digest": "sha256:c13c9931150e2e707998272c49a3065ade26a8f15bbd869921aa772b503f84a7"
 }

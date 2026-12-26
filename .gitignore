@@ -27,3 +27,5 @@ __pycache__/
 .DS_Store
 /.agents/skills/remote-station
 /.claude/skills/remote-station
+/.agents/skills/secret-scan
+/.claude/skills/secret-scan

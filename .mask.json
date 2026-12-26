@@ -32,6 +32,7 @@
     "manual": [
       "agentskills/attended-review",
       "agentskills/implement-rfc",
+      "agentskills/secret-scan",
       "agentskills/wizard",
       "agentskills/writing-for-agents"
     ]
@@ -76,6 +77,10 @@
       "introduced_by": [
         "bundle:agentskills/rfc"
       ],
+      "source": "agentskills"
+    },
+    {
+      "id": "secret-scan",
       "source": "agentskills"
     },
     {
