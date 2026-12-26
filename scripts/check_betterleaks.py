@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+import zipfile
 
 import betterleaks as local
 
@@ -173,12 +175,53 @@ class LocalChecks(unittest.TestCase):
         if os.name == "nt":
             self.skipTest("POSIX fake executable negative controls")
         binary.parent.mkdir(parents=True, exist_ok=True)
-        binary.write_text("#!/bin/sh\nprintf '2.0.0\\n'\n")
+        marker = self.root / "unpinned-binary-ran"
+        binary.write_text(f"#!/bin/sh\ntouch '{marker}'\nprintf '{local.VERSION}\\n'\n")
         binary.chmod(0o755)
-        self.assertIn("exactly 1.9.0", self.command("staged", 2, script=script))
-        binary.write_text("#!/bin/sh\nif [ \"$1\" = version ]; then printf '1.9.0\\n'; exit 0; fi\n"
-                          "printf '%s' '" + self.sample + "' >&2\nexit 2\n")
+        self.assertIn("not the pinned", self.command("staged", 2, script=script))
+        self.assertFalse(marker.exists(), "an unpinned executable ran")
+
+        def pin(text):
+            # Stand-ins for a pinned release, so later checks are reachable.
+            binary.write_text(text)
+            source = SCRIPT.read_text().replace(local.BINARY_CHECKSUMS[local.tool_location()[0]],
+                                                hashlib.sha256(binary.read_bytes()).hexdigest())
+            script.write_text(source)
+
+        pin("#!/bin/sh\nprintf '2.0.0\\n'\n")
+        self.assertIn(f"exactly {local.VERSION}", self.command("staged", 2, script=script))
+        pin(f"#!/bin/sh\nif [ \"$1\" = version ]; then printf '{local.VERSION}\\n'; exit 0; fi\n"
+            "printf '%s' '" + self.sample + "' >&2\nexit 2\n")
         self.command("staged", 2, script=script)
+
+    def test_checkout_git_config_cannot_run_commands(self):
+        marker = self.root / "checkout-command-ran"
+        helper = self.root / "helper.sh"
+        helper.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 1\n")
+        helper.chmod(0o755)
+        (self.repo / ".gitattributes").write_text("*.txt diff=hostile\n")
+        (self.repo / "data.txt").write_text("changed public source\n")
+        self.git("add", ".")
+        for name in ("core.fsmonitor", "diff.hostile.textconv", "diff.hostile.command"):
+            self.git("config", name, str(helper))
+        marker.unlink(missing_ok=True)
+        for mode in ("staged", "tracked", "history"):
+            self.command(mode)
+            self.assertFalse(marker.exists(), f"{mode} ran a command from the checkout's Git config")
+
+    def test_damaged_archive_is_incomplete_not_clean(self):
+        archive = self.repo / "sample.zip"
+        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as package:
+            package.writestr("inner.txt", "github_token = " + self.sample + "\n")
+        self.git("add", "sample.zip")
+        self.assertIn("sample.zip", self.command("tracked", 1))
+        archive.write_bytes(archive.read_bytes()[:-30])
+        self.sample_file()
+        self.git("add", ".")
+        output = self.command("tracked", 2)
+        self.assertIn("incomplete", output)
+        self.assertIn('"sample.zip"', output)
+        self.assertIn("data.txt", output)
 
     def test_setup_checksum_and_scan_has_no_download_path(self):
         # Wrong archive bytes fail before extraction/publication.

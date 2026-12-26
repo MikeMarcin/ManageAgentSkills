@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -17,16 +18,25 @@ import tempfile
 import urllib.request
 import zipfile
 
-VERSION = "1.9.0"
+VERSION = "1.10.1"
 SOURCE_ROOT = Path(__file__).resolve().parents[1]
 RELEASE = f"https://github.com/betterleaks/betterleaks/releases/download/v{VERSION}"
 CHECKSUMS = {
-    "darwin_arm64": "83dd7eaab13d44a1e8e347a17064cdef153a1478db473276d41b38d55613d3f2",
-    "darwin_x64": "68dfd83458d9e7f90663daa7a81c7f944083b170dae82e4f5f8d0581ed519ef1",
-    "linux_arm64": "1d39116e0a58dc94574715e2aa12a2dbd5062f193eee3fec011fef6ba06bd13b",
-    "linux_x64": "f8b185a39ffcece2a1ca82bf3a4e7435cd81963ffd16b7a9128daf75f35f6de7",
-    "windows_arm64": "3e5b9b6cdbfe8d486ae2dd2fa137473dc9ab42bf50317f051b73561121861816",
-    "windows_x64": "b765daec9fda475b031b5a5159798cbe4294a3f2a50683cbc0471226e376d3da",
+    "darwin_arm64": "ca91eb3b006f15478411f235b5e2712fb15cea74f6701ebadc2364efe0af1403",
+    "darwin_x64": "1ae2e3885d161918d8ad2e911e205e73f0d9ffba52c85b38126586c52d355ef4",
+    "linux_arm64": "62a63199f9f61a6b5e5a6f58f048493db20fbc8c770014f4d903a4d97886e1bf",
+    "linux_x64": "c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e",
+    "windows_arm64": "f93d26dfc7b939f967c74e3f908b44faec1b1cb6ffb29c75c0a1d7e713ab8f70",
+    "windows_x64": "53d4b37635a999992fb8e1d79f8215279315cbb3b4139314289b69407e79143d",
+}
+# Executables inside those archives. Checked before anything runs the cached copy.
+BINARY_CHECKSUMS = {
+    "darwin_arm64": "13ac5109fa85a590c7ba6e7f130311e0c60a2bf582c3aac073176c93b46621a8",
+    "darwin_x64": "d09400141ae0a155666f22ab974cff27c409c2c968445f7f0fc5958c4c5de62b",
+    "linux_arm64": "a83657a5747c35ed35e0ef9a8a3d60ded4b29713e27856c2fbe7c63a1b972cb0",
+    "linux_x64": "506082605cad984abd6ecf979a5f00fd6d701bc3ab2104a6029b1d068b3e320c",
+    "windows_arm64": "ed9ee26a6f1a8d7f042712e524802911e23fd1b1cb0561ecb606b4faab5882d4",
+    "windows_x64": "d9946b77870a30838f9a6a3591ea45c9c6530abfb0cf3890d2046b3d42816049",
 }
 HOOK = b"#!/bin/sh\n# MASK local BetterLeaks hook v1\nexec python3 -B scripts/betterleaks.py staged\n"
 RECOVERY = "Run python3 -B scripts/betterleaks.py setup explicitly, then retry."
@@ -54,12 +64,16 @@ def local_environment() -> dict[str, str]:
     # No scanner config, credentials, Git command injection or global config.
     allowed = {"PATH", "SYSTEMROOT", "WINDIR", "TMPDIR", "TMP", "TEMP", "GIT_INDEX_FILE"}
     env = {key: value for key, value in os.environ.items() if key.upper() in allowed}
-    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0",
+               GIT_NO_LAZY_FETCH="1")
     return env
 
 
 def git(root: Path, *args: str) -> bytes:
-    result = subprocess.run(["git", "-C", str(root), *args], capture_output=True,
+    # The checkout's own Git config may name commands to run. Never start them.
+    result = subprocess.run(["git", "-C", str(root), "-c", "core.fsmonitor=false",
+                             "-c", "core.hooksPath=" + os.devnull, "-c", "protocol.allow=never",
+                             *args], capture_output=True,
                             env=local_environment())
     if result.returncode:
         raise CheckError("Git inspection failed; run from a local working checkout.")
@@ -84,6 +98,8 @@ def tool_location() -> tuple[str, Path]:
 def check_version(binary: Path) -> None:
     if not binary.is_file() or binary.is_symlink():
         raise CheckError(f"Pinned BetterLeaks {VERSION} is missing. {RECOVERY}")
+    if hashlib.sha256(binary.read_bytes()).hexdigest() != BINARY_CHECKSUMS[tool_location()[0]]:
+        raise CheckError(f"Cached BetterLeaks is not the pinned {VERSION} executable. Move it aside. {RECOVERY}")
     try:
         result = subprocess.run([str(binary), "version"], capture_output=True,
                                 env=local_environment(), timeout=15)
@@ -160,10 +176,31 @@ def tracked_snapshot(root: Path, destination: Path) -> None:
         # Worktree deletions contain no current source to scan.
 
 
+def unread_inputs(stderr: bytes) -> list[str | None]:
+    """Return inputs the scanner skipped; None marks one it did not name.
+
+    The pinned scanner exits 0 after skipping an unreadable file or damaged
+    archive. Its warnings are the only sign, apart from the findings summary.
+    """
+    unread = []
+    for line in stderr.splitlines():
+        if re.fullmatch(rb"\S+ WRN leaks found: \d+", line):
+            continue
+        if not re.match(rb"\S+ WRN ", line):
+            raise CheckError("BetterLeaks reported an error; no scan accepted.")
+        match = re.search(rb' path=("(?:[^"\\]|\\.)*"|[^\s"]+)$', line)
+        try:
+            path = match[1].decode() if match else None
+            unread.append(json.loads(path) if path and path.startswith('"') else path)
+        except ValueError:
+            unread.append(None)
+    return unread
+
+
 def scan(root: Path, mode: str) -> int:
     _, binary = tool_location()
     check_version(binary)  # Fail before doing any scan work; never auto-install.
-    # v1.9.0 also reads source ignore files even with an explicit empty ignore.
+    # v1.10.1 also reads source ignore files even with an explicit empty ignore.
     # Preserve them and fail closed instead of accepting suppressed findings.
     if any((root / name).exists() or (root / name).is_symlink()
            for name in (".betterleaksignore", ".gitleaksignore")):
@@ -176,11 +213,10 @@ def scan(root: Path, mode: str) -> int:
         config.write_text(RULES, encoding="utf-8")
         ignore = temporary / "empty.ignore"
         ignore.touch()
-        report = temporary / "report.json"
         options = ["--config", str(config), "--gitleaks-ignore-path", str(ignore),
                    "--ignore-gitleaks-allow", "--redact=100", "--validation=false",
-                   "--no-banner", "--no-color", "--exit-code=10", "--report-format=json",
-                   "--report-path", str(report), "--max-decode-depth=5", "--max-archive-depth=8"]
+                   "--no-banner", "--no-color", "--log-level=warn", "--exit-code=10",
+                   "--report-format=json", "--report-path=-", "--max-decode-depth=5", "--max-archive-depth=8"]
         if mode == "tracked":
             snapshot = temporary / "tracked"
             snapshot.mkdir()
@@ -191,15 +227,17 @@ def scan(root: Path, mode: str) -> int:
             args = ["git", str(root)]
             args += ["--staged", "--pre-commit"] if mode == "staged" else ["--log-opts=--all --full-history"]
         result = subprocess.run([str(binary), *args, *options], cwd=snapshot if mode == "tracked" else root,
-                                env=local_environment(), capture_output=True)
+                                env=dict(local_environment(), **dict.fromkeys(("TMPDIR", "TMP", "TEMP"), work)),
+                                capture_output=True)
         # Scanner diagnostics can include source text. Never forward them, even on error.
         if result.returncode not in (0, 10):
             raise CheckError(f"BetterLeaks {mode} scan failed (exit {result.returncode}); no scan accepted.")
+        unread = unread_inputs(result.stderr)
         try:
-            findings = json.loads(report.read_text(encoding="utf-8"))
+            findings = json.loads(result.stdout)
             if not isinstance(findings, list) or any(not isinstance(f, dict) for f in findings):
                 raise ValueError("invalid findings")
-        except (OSError, ValueError) as exc:
+        except ValueError as exc:
             raise CheckError("BetterLeaks did not produce a valid report; no scan accepted.") from exc
         if bool(findings) != (result.returncode == 10):
             raise CheckError("BetterLeaks result/report disagree; no scan accepted.")
@@ -212,6 +250,10 @@ def scan(root: Path, mode: str) -> int:
             location = {"file": path, "line": finding.get("StartLine"), "rule": finding.get("RuleID")}
             print(json.dumps(location, ensure_ascii=True))
         print(f"BetterLeaks {VERSION} {mode}: {len(findings)} finding(s); secret text withheld.")
+        if unread:
+            names = sorted({json.dumps(name) for name in unread if name})
+            raise CheckError(f"BetterLeaks could not read {len(unread)} input(s); the scan is incomplete."
+                             + (" Paths: " + ", ".join(names[:20]) if names else ""))
         return 1 if findings else 0
 
 

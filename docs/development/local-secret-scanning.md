@@ -9,8 +9,9 @@ python3 -B scripts/betterleaks.py staged
 python3 -B scripts/betterleaks.py install-hook
 ```
 
-Setup downloads the official **1.9.0** release into the ignored `.tools/` cache,
-checks its pinned archive SHA-256, and checks the executable's exact version.
+Setup downloads the official **1.10.1** release into the ignored `.tools/` cache,
+checks its pinned archive and executable SHA-256 values, and checks the
+executable's exact version. Every scan checks the executable again before running it.
 Re-running setup reuses that version. Scans and commits never install or download
 anything. Missing or mismatched binaries fail with instructions to run setup;
 move an unexpected cached binary aside before retrying setup. This does not use
@@ -18,7 +19,7 @@ Homebrew, global Git configuration, MASK state or another consumer's tools.
 
 The release source and checksums are pinned in
 [`scripts/betterleaks.py`](../../scripts/betterleaks.py), using the
-[official v1.9.0 release](https://github.com/betterleaks/betterleaks/releases/tag/v1.9.0).
+[official v1.10.1 release](https://github.com/betterleaks/betterleaks/releases/tag/v1.10.1).
 Version upgrades require reviewing that source, flags, checksums and rules again.
 
 Run these checks when needed:
@@ -38,7 +39,8 @@ files. The tracked command exports tracked working files into a temporary
 directory; deleted files have no current content. It scans symlink target text
 without following symlinks and refuses linked parent directories or submodules.
 The history command includes local branches and locally stored remote refs,
-requires a complete clone, and never fetches. Unreferenced objects, reflogs,
+requires a complete clone, and never fetches. No scan runs commands named in the scanned
+checkout's own Git configuration. Unreferenced objects, reflogs,
 commit messages, untracked files and other repositories are outside this check.
 
 Every scan uses the pinned binary's embedded rules through an explicit temporary
@@ -49,7 +51,7 @@ decoding and archive scanning use explicit depths of 5 and 8. The embedded rules
 own filters still apply; scanner success is not proof that every possible secret
 format is absent.
 
-BetterLeaks 1.9.0 reads source-directory ignore files even when an explicit empty
+BetterLeaks 1.10.1 reads source-directory ignore files even when an explicit empty
 ignore file is selected. The wrapper therefore refuses a checkout containing
 `.betterleaksignore` or `.gitleaksignore`, including untracked ones, and preserves
 their contents. Review and move those files aside explicitly before scanning;
@@ -62,10 +64,11 @@ their intersection. Those existing tests reject credential-bearing URLs. Other
 passwords, rules, test files and documentation retain detection.
 
 Output contains finding locations and rule names. Secret text, matches,
-surrounding lines and scanner diagnostics are withheld; temporary reports are
-fully redacted and removed. Exit status is **0** for a clean scan, **1** for
-findings and **2** for setup or scan errors. Resolve findings before committing;
-an error is not a clean scan.
+surrounding lines and scanner diagnostics are withheld; fully redacted reports
+stay in memory. Exit status is **0** for a clean scan, **1** for findings and
+**2** for setup or scan errors. A file the scanner cannot read, such as a
+damaged archive, is named and makes the scan incomplete (**2**). Resolve
+findings before committing; an error is not a clean scan.
 
 `install-hook` creates an executable repository `pre-commit` hook and is
 idempotent. It refuses any existing different hook, any configured
