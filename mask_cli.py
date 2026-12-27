@@ -465,7 +465,7 @@ def capabilities(output, leaves, mask):
                          adapter_contracts=mask.adapters.capabilities(), python_minimum='3.11', program_root=str(mask.PROGRAM_ROOT),
                          workflow=dict(readiness='workflow_readiness_v1', requirement_profiles='workflow_requirement_profiles_v1',
                                        profile_selection='status --check --workflow-profile SKILL=PROFILE', scope_contracts=['project','user'],
-                                       worktree_setup=dict(event='worktree-setup', offline=True, reusable_roles=True),
+                                       worktree_setup=dict(event='worktree-setup', offline=True, reusable_roles=True, reusable_setup=True),
                                        profile_agent_selection='--workflow-agent',
                                        setup_request_scope=True, native_roles=True, staged_setup=True, repair_with_backups=True,
                                        setup_entrypoints=['register','install','repair','upgrade','bundle.install','bundle.upgrade','bundle.uninstall'], paths=mask.workflow.paths(),

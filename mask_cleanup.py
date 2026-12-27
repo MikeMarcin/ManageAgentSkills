@@ -141,6 +141,21 @@ def plan(home):
                 consider(path, 'reusable-roles', lambda candidate, snapshot: roles.load(candidate, digest))
             else:
                 preserved.append(dict(path=str(path), reason='Unknown reusable role cache entry.'))
+    import mask_setup_reuse as setups
+    base = home / setups.DIRECTORY
+    if c.kind(base) == 'directory':
+        for path in sorted(base.iterdir()):
+            key = 'sha256:' + path.stem
+            try:
+                if not roles.digest_key(key) or path.suffix != '.json':
+                    c.fail('cleanup.preserved', 'Unknown approved setup entry.', 4)
+                digest = setups.load(path, key)['payload_digest']
+            except (c.MaskError, OSError) as error:
+                preserved.append(dict(path=str(path), reason=str(error)))
+                continue
+            # The approval outlives its package only while a lock or the store can still supply those bytes.
+            if digest not in referenced and c.kind(home / 'store/v1' / digest[7:]) == 'missing':
+                consider(path, 'approved-setup', lambda candidate, snapshot: setups.load(candidate, key))
     base = home / 'sources'
     if c.kind(base) == 'directory':
         retained = {Path(entry['cache']) for entry in config['sources'].values()}

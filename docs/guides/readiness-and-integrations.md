@@ -73,8 +73,9 @@ mask integration inspect --project /path/to/project
 
 Approve only the roots or linked-worktree boundary you intend. Enabling an adapter
 does not itself grant readiness or setup authority. Generated hooks invoke
-`integration run --event EVENT`; events never prompt and never grant package setup.
-They restore approved locked deployment and report unmet workflow requirements.
+`integration run --event EVENT`; events never prompt and never approve new package
+setup. Only the `worktree-setup` event can rerun setup you already approved, and only
+after you [allow it](#reuse-approved-setup). Events restore approved locked deployment and report unmet workflow requirements.
 Run an explicit repair when setup needs review.
 
 ```sh
@@ -149,6 +150,53 @@ expected files and lock. The previous input version then stops matching.
 If the role files, package or targets change, review a fresh
 `integration approve --linked-worktrees --reuse-roles` plan as shown above.
 
+### Reuse approved setup
+
+Restoring reviewed roles needs identical packages and inputs. A new worktree often
+starts from a newer branch, where both can differ. You can also let linked worktrees
+run the setup themselves, as long as you have already approved that exact package
+version's setup somewhere on this device, for example in your personal scope:
+
+```sh
+mask integration approve --project . --linked-worktrees --reuse-setup implement-rfc --dry-run --json
+mask integration approve --project . --linked-worktrees --reuse-setup implement-rfc --approve-plan RETURNED_HASH --json
+```
+
+Repeat `--reuse-setup` for more skills, and combine it with `--reuse-roles` if you
+want both. The grant covers the setup actions the source checkout's locked package
+declares. If a later version adds an action, review a new grant.
+
+**What you accept:** approved setup code can run against a branch's changed inputs
+without another review. Setup code is not sandboxed. Package bytes you have never
+approved still stop for review. The grant is stored only on this device, so a branch
+cannot turn it on.
+
+MASK remembers each version whose setup you approve and that finishes completely.
+Applying the grant also approves the source checkout's current version. The event
+first restores a matching reviewed role set. Otherwise it runs approved setup, and
+`data.reused_setup` names the approval it used. It runs nothing for a skill, exits 4
+and offers the usual review when any of these apply. `data.setup_reuse_refusals`
+gives the `reason`:
+
+| Reason | Meaning |
+|---|---|
+| `not_approved` | This exact version's setup was never approved on this device. Complete the offered review once; later worktrees then succeed. |
+| `not_granted`, `action_not_granted` | The source checkout has not allowed this skill, or one of its setup actions. |
+| `not_linked_worktree` | The checkout is not a linked worktree of a Git repository. |
+| `inputs_unavailable` | A declared input is missing or invalid. |
+| `role_conflict` | A role file was edited, is not managed by MASK, or conflicts with another skill. It is preserved. |
+| `setup_unavailable` | The package's setup cannot run in this checkout. |
+| `record_invalid` | The saved approval is damaged. Reviewing the setup again replaces it. |
+
+Mutable development links are never eligible: the event stops with `dev_link.active`.
+
+`mask integration inspect --project .` lists the grants and remembered versions.
+Another approval with `--linked-worktrees` keeps the grant. Approving without
+`--linked-worktrees`, or `integration revoke`, ends it. Older MASK versions refuse
+the approval file while it contains this grant. Revoke it before downgrading.
+
+### Host loading
+
 The configuration command and the filesystem check leave host loading
 `not_verified`. Use the active session’s native role selector and launch by name.
 If a Codex desktop build loads roles before setup finishes, prepare the checkout
@@ -166,6 +214,12 @@ mask integration approve --project . --linked-worktrees --reuse-roles implement-
 mask integration approve --project . --linked-worktrees --reuse-roles implement-rfc --approve-plan RETURNED_HASH --json
 ```
 
+T3 Code can create a worktree from a branch newer than your main checkout. To keep
+those worktrees working once you have approved the newer version's setup anywhere on
+this device, add `--reuse-setup implement-rfc` to both commands. Read
+[what you accept](#reuse-approved-setup) first. The project script below stays the
+same.
+
 Then add a project script in T3 Code with **Run on worktree create** enabled:
 
 ```sh
@@ -179,7 +233,8 @@ the approval, the script stops with `integration.approval_required` and changes
 nothing.
 
 If the setup terminal reports `workflow.incomplete`, check
-`data.role_reuse_mismatches` for the source checkout, differing fields and
+`data.setup_reuse_refusals` for why approved setup could not run. For reviewed role
+sets, check `data.role_reuse_mismatches` for the source checkout, differing fields and
 changed input paths. If the source and new worktree should agree, repair the
 source and check its approved set with `mask integration inspect --project . --json`.
 If the source was already repaired with an older MASK, repeat the explicit

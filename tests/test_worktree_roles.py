@@ -35,7 +35,12 @@ for role in json.loads(args.request_file.read_text())['native_roles']:
 """
 
 
-class WorktreeRolesTests(PublicFixture):
+class WorktreeFixture(PublicFixture):
+    """A prepared source checkout whose generated roles stay outside Git."""
+
+    generator = GENERATOR
+    skills = ('implement-rfc', 'alpha', 'beta')
+
     def setUp(self):
         super().setUp()
         self.sentinel = self.base / 'setup-count'
@@ -44,7 +49,7 @@ class WorktreeRolesTests(PublicFixture):
             shutil.rmtree(package)
             package.mkdir()
             (package / 'SKILL.md').write_text(f'---\nname: {skill}\ndescription: Fixture roles\n---\n')
-            (package / 'generate.py').write_text(GENERATOR.format(sentinel=str(self.sentinel)))
+            (package / 'generate.py').write_text(self.generator.format(sentinel=str(self.sentinel)))
             self.write_json(package / 'mask-workflow.json', dict(
                 schema_version=1, inputs=[
                     dict(id='configuration', path='settings.json', kind='json', required=True),
@@ -60,10 +65,9 @@ class WorktreeRolesTests(PublicFixture):
         self.git(self.project, 'config', 'user.email', 'fixture@example.invalid')
         (self.project / '.gitignore').write_text('.agents/\n.codex/\n.claude/\n.mask/generated/\n')
         self.write_json(self.project / 'settings.json', {'route': 'test'})
-        self.apply('install', 'implement-rfc', 'alpha', 'beta', '--project', self.project, '--no-update')
+        self.apply('install', *self.skills, '--project', self.project, '--no-update')
         self.git(self.project, 'add', '--', '.gitignore', 'settings.json', '.mask.json', '.mask.lock.json')
         self.git(self.project, 'commit', '-m', 'Lock checkout selections')
-        self.assertEqual(len(self.launches()), 2)
 
     def write_json(self, path, value):
         path.write_text(json.dumps(value), encoding='utf-8')
@@ -97,6 +101,12 @@ class WorktreeRolesTests(PublicFixture):
         return {file.relative_to(root).as_posix(): file.read_bytes()
                 for pattern in ('.*/agents/*', '.mask/generated/*/native-roles.lock.json')
                 for file in root.glob(pattern)}
+
+
+class WorktreeRolesTests(WorktreeFixture):
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(len(self.launches()), 2)
 
     def test_reviewed_source_repair_refreshes_identical_roles_for_new_worktrees(self):
         self.approve('implement-rfc', 'alpha')

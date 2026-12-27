@@ -60,7 +60,8 @@ mask cleanup --approve-plan RETURNED_HASH --json
 ```
 
 Cleanup lists exact paths and reclaimable bytes. It removes verified unused payloads,
-unused owned tap caches, disposable backups and recognized retired generated files.
+unused owned tap caches, disposable backups, remembered setup approvals whose package
+is neither locked nor stored, and recognized retired generated files.
 There is no age-only backup retention policy and no automatic cleanup after upgrade.
 
 Current declarations/locks, referenced versions, in-use native-role locks and pending

@@ -128,6 +128,9 @@ for role in request['native_roles']:
         state = json.loads((self.device_home / 'state.json').read_text())
         self.assertEqual(state['user']['last_lock']['packages'][0]['commit'], candidate)
         self.assertEqual(self.launches(), 1)
+        # A fleet-applied review is an explicit approval on this device (RFC-MASK-0030).
+        [record] = [json.loads(path.read_text()) for path in (self.device_home / 'approved-setup').iterdir()]
+        self.assertEqual((record['coordinate'], record['package_sha256']), ('fixture/alpha', setup['package_sha256']))
         current = self.preview()
         self.assertEqual(current['plan']['targets'][0]['task']['setup'], [])
         self.apply(current)

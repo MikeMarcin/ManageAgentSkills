@@ -652,7 +652,8 @@
             "prompt",
             "allow-setup",
             "repair",
-            "approve-plan"
+            "approve-plan",
+            "reused-approval"
           ]
         }
       }

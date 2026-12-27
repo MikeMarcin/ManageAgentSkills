@@ -128,8 +128,28 @@ approval, new inputs, exact expected role set and lock. Only a matching
 verified publication updates that approval. Applied refreshes appear in
 `actions`, and a differing output leaves the previous approval intact with
 an `integration.refresh_skipped` warning. Automatic events never refresh
-approvals. A blocked event can report `data.role_reuse_mismatches` with the
+approvals or the versions remembered below. A blocked event can report `data.role_reuse_mismatches` with the
 source root, coordinate, differing fields and changed input paths.
+
+An explicitly approved setup action that publishes completely is remembered on this
+device by package coordinate, package digest, action ID, entrypoint, parameters and
+timeout. Failed, declined, partial, reused and development-link setup is not. A
+record that cannot be saved adds a `setup.approval_not_recorded` warning.
+`integration approve --linked-worktrees --reuse-setup SKILL` grants linked worktrees
+use of those records for the actions the source's locked package declares. It needs
+the preview's plan hash and also records the current package. `data.reusable_setup`
+and `data.setup_reuse_terms` disclose the grant. `integration inspect` returns
+`reusable_setup` and `approved_setup`.
+
+With a grant, `integration run --event worktree-setup` can run remembered setup. The
+row in `data.setup.actions` has `granted_by: reused-approval`, and
+`data.reused_setup` lists `root`, `coordinate`, `action`, `package_sha256`, `record`,
+`source_root` and `approved_root`. The grant, record, inputs, destinations and package
+are checked again just before launch; a difference is `plan.stale`. A dry run reports
+the row as `would_run`. When reuse is not possible, the event keeps exit 4 and
+`next_action`, and `data.setup_reuse_refusals` adds `root`, `coordinate`, `reason` and
+`message`, with `paths`, `actions` or `package_sha256` where relevant. Reasons are
+listed in the [readiness guide](../guides/readiness-and-integrations.md#reuse-approved-setup).
 
 Ordinary owned effects need no prompt. Local `--dry-run` never fetches, writes
 or runs setup. Fleet previews may contact enrolled peers/Git and retain exact
@@ -218,7 +238,8 @@ refresh. No cleanup runs automatically after upgrades.
 ## Cleanup and concurrency
 
 `cleanup --dry-run` inventories verified unused artifacts, unused owned caches,
-disposable backups and recognized retired generated files. Live and recorded
+disposable backups, approved-setup records whose package is neither locked nor stored,
+and recognized retired generated files. Live and recorded
 registered locks, personal locks and declared references protect content. An
 unavailable registered root prevents unsafe reference assumptions. Pending recovery
 prevents cleanup. Unknown, linked, modified or unverified content is preserved and
@@ -239,7 +260,8 @@ not imply a stale lock and is never grounds for deletion.
 
 Adapters and launch use the shared pinned readiness engine; generated startup
 commands invoke `integration run`. Events require the existing readiness authority,
-never prompt and never grant package setup. `status --check --workflow-profile
+never prompt and never approve package setup. Only `worktree-setup` can rerun setup
+approved earlier, under a `--reuse-setup` grant. `status --check --workflow-profile
 SKILL=PROFILE` inspects selected declared requirements without running setup.
 
 Agent target setters reconcile immediately; there is no separate `--apply` step.

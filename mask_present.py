@@ -153,7 +153,7 @@ def actions(output):
 
 ACTION_NOUNS = {'link.create': ('link', 'created'), 'link.remove': ('link', 'removed'), 'link.replace': ('link', 'replaced'),
                 'artifact.materialize': ('project skill artifact', 'prepared'),
-                'integration.refresh_roles': ('linked worktree approval', 'refreshed'),
+                'integration.refresh_roles': ('linked worktree approval', 'refreshed'), 'setup.run': ('approved setup action', 'run'),
                 'discovery_manifest.write': ('manifest', 'written'), 'discovery_manifest.remove': ('manifest', 'removed'),
                 'native_role.write': ('role file', 'written'), 'retired_file.remove': ('retired file', 'removed')}
 QUIET_ACTIONS = ('state.record', 'declaration.write', 'declaration.create', 'lock.write', 'native_role_lock.write')  # Bookkeeping, not news.
@@ -453,6 +453,7 @@ def render_ensure(data, output):
     # A quiet "ready" is enough until this invocation changed something or ran setup; then the per-skill verdict is the news.
     lines.extend(workflow_lines(data, quiet_ready=not (output['changed'] or (data.get('setup') or {}).get('actions'))))
     lines.extend(setup_lines(data))
+    lines.extend(setup_reuse_lines(data))
     lines.extend(action_summary(output))
     if data.get('approval') == 'not_approved' and data.get('readiness') != 'approval_required':
         lines.append("  Automatic startup checks: not approved ('mask integration approve' enables them).")
@@ -522,9 +523,10 @@ def workflow_lines(data, verb='will be deployed from', quiet_ready=False):
 
 SETUP_NOTES = {
     'consent_required': 'needs approval of this task; preview it, then use --approve-plan HASH',
-    'not_run': 'check, dry-run and event invocations never run package code',
+    'not_run': 'this check, preview or event did not run package code',
     'declined': 'nothing ran',
     'granted': 'approved; not run',
+    'would_run': 'would run under setup already approved on this device',
     'published': 'ran, validated and published',
     'partial': 'ran; some outputs were preserved instead of published',
     'blocked': 'cannot run',
@@ -538,7 +540,7 @@ def setup_lines(data):
     rows = setup.get('actions', []) or []
     if len(rows) > 1:
         counts = {}
-        states = {'published': 'completed', 'granted': 'not started', 'consent_required': 'needs approval',
+        states = {'published': 'completed', 'granted': 'not started', 'would_run': 'would run', 'consent_required': 'needs approval',
                   'partial': 'recovery needed'}
         for row in rows:
             state = states.get(row.get('state'), row.get('state'))
@@ -563,6 +565,17 @@ def setup_lines(data):
             lines.append(f"    {clean(detail)}")
         if row.get('granted_by'):
             lines[-1] += f" [granted by {clean(row['granted_by'])}]"
+    return lines
+
+
+def setup_reuse_lines(data):
+    """Which earlier approval covered a worktree's setup, or why none could."""
+    lines = [f"  Approved setup {clean(row['coordinate'])}:{clean(row['action'])} ({clean(row['package_sha256'][7:19])}) allowed by {clean(row['source_root'])}; first approved in {clean(row['approved_root'])}."
+             for row in data.get('reused_setup', [])]
+    for row in data.get('setup_reuse_refusals', []):
+        version = f" ({clean(row['package_sha256'][7:19])})" if row.get('package_sha256') else ''
+        lines.append(f"  Cannot reuse approved setup for {clean(row['coordinate'])}{version}. {clean(row['message'])}")
+        lines.extend(f"    {clean(path)}" for path in row.get('paths', []))
     return lines
 
 
@@ -1109,6 +1122,20 @@ def render_integration(data, output):
         lines.append(f"  reusable roles: {clean(entry['coordinate'])} from {clean(entry['source_root'])}")
         for role in entry.get('roles', []):
             lines.append(f"    {clean(role['path'])} {clean(role['route'])} {clean(role['sha256'])}")
+    for entry in data.get('reusable_setup', []):
+        lines.append(f"  reusable setup: {clean(entry['coordinate'])} for linked worktrees of {clean(entry['source_root'])}")
+        if 'package' not in entry:
+            lines.append(f"    actions: {clean(', '.join(entry['actions']))}")
+            continue
+        lines.append(f"    Git directory {clean(entry['common_dir'])}, package {clean(entry['package_sha256'][7:19])}")
+        lines.extend(f"    {clean(action['action'])}: Python {clean(action['path'])}" for action in entry['actions'])
+    if data.get('setup_reuse_terms'):
+        lines.append('  ' + clean(data['setup_reuse_terms']))
+    for entry in data.get('approved_setup', []):
+        if entry['state'] == 'available':
+            lines.append(f"  approved setup: {clean(entry['coordinate'])}:{clean(entry['action'])} ({clean(entry['package_sha256'][7:19])}), first approved in {clean(entry['approved_root'])}")
+        else:
+            lines.append(f"  approved setup unavailable: {clean(entry['path'])}. {clean(entry['message'])}")
     return lines + action_lines(output, [data.get('root')] if data.get('root') else ()) + note(data) + plan_guard(data, output)
 
 
@@ -1648,9 +1675,12 @@ def task_review(proposal, output, *, details=False):
             verb = 'back up and replace' if action.get('kind') == 'file.backup_replace' else ACTION_VERBS.get(action.get('kind'), action.get('kind'))
             lines.append(f"    {clean(verb)} {clean(action.get('path') or action.get('root'))}")
     if shared:
-        lines.append('  Setup runs package code with your user permissions.')
+        lines += ['  Setup runs package code with your user permissions.', SETUP_MEMORY]
     lines.extend(refresh_review(refreshes, details=True))
     return '\n'.join(lines) + '\n'
+
+
+SETUP_MEMORY = "  Once it succeeds, MASK remembers this setup version. Linked worktrees rerun it only if 'integration approve --reuse-setup' allows it."
 
 
 def refresh_review(refreshes, *, details=False):
@@ -1728,6 +1758,8 @@ def compact_task_review(output, rows, shared, exact, refreshes):
             locations = list(dict.fromkeys(item['roots']))
             where = plural(len(locations), 'location') + (': ' + clean(locations[0]) if len(locations) == 1 else '')
             lines.append(f"      {plural(len(roles), 'role file')} for {targets} in {where}")
+    if shared:
+        lines.append(SETUP_MEMORY)
     if data.get('groups'):
         lines += [''] + group_lines(data)
     if data.get('commits'):
@@ -1835,6 +1867,7 @@ def render_error(output):
         differences.extend(miss['changed_inputs'] or (['inputs'] if 'inputs' in miss['fields'] else []))
         lines.append(f"  Cannot reuse {clean(miss['coordinate'])} from {clean(miss['source_root'])}. "
                      f"The checkout differs in {joined(differences)}.")
+    lines.extend(setup_reuse_lines(data))
     lines.extend(workflow_lines(data, verb='can be restored from'))
     lines.extend(setup_lines(data))
     lines.extend(backup_lines(data))
@@ -2005,7 +2038,7 @@ COMMAND_HELP = {
     'project.list': ('List the physical projects registered on this machine.', 'mask project list'),
     'skill.where-used': ('Find registered consumers that select a skill.', 'mask skill where-used implement-rfc'),
     'skill.validate': ('Validate passive skill package content from fetched taps without running package code.', 'mask skill validate implement-rfc\nmask skill validate --all'),
-    'integration.approve': ('Grant persistent automatic-readiness authority to an explicitly selected project or boundary.', 'mask integration approve --project /path/to/project --dry-run'),
+    'integration.approve': ('Grant persistent automatic-readiness authority to an explicitly selected project or boundary.', 'mask integration approve --project /path/to/project --dry-run\nmask integration approve --project . --linked-worktrees --reuse-setup implement-rfc --dry-run'),
     'integration.inspect': ('Inspect project readiness authority and installed integrations.', 'mask integration inspect --project .'),
     'source.list': ('List approved taps.', 'mask source list'),
     'source.show': ('Show one approved tap: its identity, the transport this machine uses to reach it and why (pinned, the project origin, a transport that worked before, gh, the typed URL or a probe), its line-ending policy and cached revision.', 'mask source show NAME'),
@@ -2119,6 +2152,8 @@ OPTION_HELP = {
     'repository': 'Git repository approval boundary', 'under': 'Directory approval boundary',
     'linked-worktrees': 'Include linked worktrees in this approval',
     'inactive-branches': 'Allow readiness on inactive branches',
+    'reuse-roles': 'Restore this skill\'s reviewed role files in linked worktrees; repeatable, requires --linked-worktrees',
+    'reuse-setup': 'Let linked worktrees run this skill\'s setup when its exact version was already approved on this device; repeatable, requires --linked-worktrees',
     'allow-locked-fetch': 'Allow fetching a named locked source; repeatable',
     'git': 'Select Git hook integration',
     'forge-host': 'Also treat HTTPS and SSH URLs on this host as one tap identity; repeatable, replaces the list',

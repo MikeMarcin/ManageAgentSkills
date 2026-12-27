@@ -29,23 +29,28 @@ def validate_approvals(values):
             c.skill_id(part)
 
 
+def package(record, skill):
+    """The one exact locked package a skill deploys; a mutable development link has none."""
+    links = [link for link in record.get('links', {}).values() if link['skill'] == skill]
+    if not links or any('dev' in link or link['resolution'] != links[0]['resolution'] for link in links):
+        return None
+    return links[0]['resolution']
+
+
 def selection(root, record, skill, home, views=None):
     """Identify exactly the package, effective targets and complete inputs for a generated set."""
-    links = [link for link in record.get('links', {}).values() if link['skill'] == skill]
-    if not links or any('dev' in link for link in links):
+    selected = package(record, skill)
+    if selected is None:
         return None
-    package = links[0]['resolution']
-    if any(link['resolution'] != package for link in links):
-        return None
-    package_root = store.location(home, package['payload_digest'], skill)[1]
+    package_root = store.location(home, selected['payload_digest'], skill)[1]
     view = (views or {}).get(str(package_root))
     if view is None:
-        store.verify(home, package)
+        store.verify(home, selected)
         view = workflow.PackageView(root=package_root)
     contract = workflow.descriptor(view, skill, 'project')
     if contract is None:
         return None
-    agents = sorted({link['target'] for link in links})
+    agents = sorted({link['target'] for link in record['links'].values() if link['skill'] == skill})
     roles = {(agent, name): role for (agent, name), role in contract['roles'].items()
              if agent in agents and 'setup' in role}
     if not roles:
@@ -54,7 +59,7 @@ def selection(root, record, skill, home, views=None):
     if any(row['state'] not in ('ok', 'absent') for row in inputs):
         return None
     actions = {name: contract['setup'][name] for name in sorted({row['setup'] for row in roles.values()})}
-    facts = dict(package=package, targets=agents, descriptor_sha256=contract['digest'],
+    facts = dict(package=selected, targets=agents, descriptor_sha256=contract['digest'],
                  role_inputs_sha256=workflow.role_inputs(contract), inputs=inputs, actions=actions)
     return facts, roles, contract
 
@@ -76,7 +81,8 @@ def lock_roles(raw, selected):
     return {key: lock['roles'][key] for key in roles}
 
 
-def observe(root, requested, state, home):
+def source(root, state, home):
+    """A registered source checkout that matches its exact lock, with the observation to recheck afterwards."""
     record = state['projects'].get(str(root))
     if not record or record.get('mode') != 'pinned':
         c.fail('integration.reuse_unavailable', 'Prepare and register the source checkout before reviewing generated roles.', 4, root=str(root))
@@ -86,13 +92,25 @@ def observe(root, requested, state, home):
     declaration, locked = resolve.read_exact_lock(root, 'project', home, c.config(c.read_json(home / 'config.json')), verify=False)
     if before['unsafe'] or locked != record['last_lock'] or declaration != record['last_manifest']:
         c.fail('integration.reuse_unavailable', 'Repair the source checkout against its current exact lock before reviewing roles.', 4, root=str(root))
-    coordinates = {resolve.coordinate(link['resolution']) for link in record['links'].values()}
-    result = {}
+    return record, before
+
+
+def coordinates(record, requested):
+    known = {resolve.coordinate(link['resolution']) for link in record['links'].values()}
+    result = set()
     for name in sorted(set(requested)):
-        matches = [coordinate for coordinate in coordinates if name in (coordinate, coordinate.split('/')[1])]
+        matches = [coordinate for coordinate in known if name in (coordinate, coordinate.split('/')[1])]
         if len(matches) != 1:
             c.fail('integration.reuse_unavailable', 'Select one locked skill by ID or TAP/ID.', 4, skill=name)
-        coordinate = matches[0]
+        result.add(matches[0])
+    return sorted(result)
+
+
+def observe(root, requested, state, home):
+    from mask_ensure import workspace_observation
+    record, before = source(root, state, home)
+    result = {}
+    for coordinate in coordinates(record, requested):
         skill = coordinate.split('/')[1]
         selected = selection(root, record, skill, home)
         if selected is None:
@@ -161,14 +179,15 @@ def save(home, bundles):
             load(path, digest)
 
 
-def donors(root, policy):
+def donors(root, policy, grant='reusable_roles'):
+    """Approving checkouts, possibly ``root`` itself, whose physical Git boundary still holds."""
     from mask_ensure import common_directory, is_worktree_root
     common = common_directory(root)
     if common is None or not is_worktree_root(root):
         return
     for donor, entry in sorted(policy['approvals'].items()):
         original = Path(donor)
-        if (entry.get('reusable_roles') and entry.get('linked_worktrees')
+        if (entry.get(grant) and entry.get('linked_worktrees')
                 and entry.get('common_dir') == str(common)
                 and c.directory_matches(original, entry['identity'])
                 and c.directory_matches(common, entry['common_identity'])

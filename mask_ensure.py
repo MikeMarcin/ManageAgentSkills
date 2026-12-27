@@ -10,6 +10,7 @@ import mask_adapters as adapters
 import mask_core as c
 import mask_fs as fs
 import mask_role_reuse as reuse
+import mask_setup_reuse as setup_reuse
 
 
 EVENTS = {'manual', 'startup', 'worktree-setup', 'post-checkout', 'post-merge', 'post-rewrite', 'post-commit'}
@@ -35,7 +36,7 @@ def validate_policy(value):
     for root, entry in value['approvals'].items():
         if not isinstance(root, str) or not Path(root).is_absolute():
             c.fail('integration.invalid', 'Approval roots must be absolute.')
-        c.fields(entry, ('identity',), ('common_dir', 'common_identity', 'linked_worktrees', 'inactive_branches', 'tracked', 'allow_locked_fetch', 'reusable_roles'), family='integration')
+        c.fields(entry, ('identity',), ('common_dir', 'common_identity', 'linked_worktrees', 'inactive_branches', 'tracked', 'allow_locked_fetch', 'reusable_roles', 'reusable_setup'), family='integration')
         for flag in ('linked_worktrees', 'inactive_branches'):
             if flag in entry and type(entry[flag]) is not bool:
                 c.fail('integration.invalid', 'Approval flags must be booleans.')
@@ -53,10 +54,11 @@ def validate_policy(value):
                 c.validate_directory_identity(entry[field], 'integration')
         if ('common_dir' in entry) != ('common_identity' in entry) or ('common_dir' in entry and (not isinstance(entry['common_dir'], str) or not Path(entry['common_dir']).is_absolute())):
             c.fail('integration.invalid', 'Invalid linked-worktree approval.')
-        if 'reusable_roles' in entry:
-            if not entry.get('linked_worktrees') or 'common_dir' not in entry:
-                c.fail('integration.invalid', 'Reusable role sets require linked-worktree approval.')
-            reuse.validate_approvals(entry['reusable_roles'])
+        for field, validate in (('reusable_roles', reuse.validate_approvals), ('reusable_setup', setup_reuse.validate_grants)):
+            if field in entry:
+                if not entry.get('linked_worktrees') or 'common_dir' not in entry:
+                    c.fail('integration.invalid', 'Reusable roles and setup require linked-worktree approval.')
+                validate(entry[field])
     return value
 
 
@@ -135,6 +137,7 @@ def integration(args, output, home):
                               coverage=integrations.inspect_coverage(home, root))
         output['data'].update(integrations.worktree_setup(home))
         output['data']['reusable_roles'] = reuse.listed(root, approval, home)
+        output['data'].update(reusable_setup=setup_reuse.listed(root, approval), approved_setup=setup_reuse.records(home))
         return
     repository, under, project = getattr(args, 'repository', None), getattr(args, 'under', None), getattr(args, 'project', None)
     if bool(repository) == bool(project) or bool(repository) != bool(under) or repository and (getattr(args, 'linked_worktrees', False) or getattr(args, 'inactive_branches', False)):
@@ -143,9 +146,10 @@ def integration(args, output, home):
     root = None
     selected_approval = None
     requested = getattr(args, 'reuse_roles', [])
-    bundles = {}
-    if requested and (repository or args.command != 'integration.approve' or not getattr(args, 'linked_worktrees', False)):
-        c.fail('invocation.invalid', '--reuse-roles requires integration approve --project PATH --linked-worktrees.', 2)
+    requested_setup = getattr(args, 'reuse_setup', [])
+    bundles, setups = {}, {}
+    if (requested or requested_setup) and (repository or args.command != 'integration.approve' or not getattr(args, 'linked_worktrees', False)):
+        c.fail('invocation.invalid', '--reuse-roles and --reuse-setup require integration approve --project PATH --linked-worktrees.', 2)
     if getattr(args, 'allow_locked_fetch', None) is not None and (repository or args.command != 'integration.approve'):
         c.fail('invocation.invalid', 'Locked-fetch grants require an explicit project approval.', 2)
     if repository:
@@ -191,44 +195,58 @@ def integration(args, output, home):
         if previous.get('identity') == entry['identity'] and 'tracked' in previous:
             entry['tracked'] = previous['tracked']
         if (entry['linked_worktrees'] and previous.get('identity') == entry['identity']
-                and previous.get('common_identity') == entry.get('common_identity') and 'reusable_roles' in previous):
-            entry['reusable_roles'] = previous['reusable_roles']
-        if requested:
+                and previous.get('common_identity') == entry.get('common_identity')):
+            entry.update({field: previous[field] for field in ('reusable_roles', 'reusable_setup') if field in previous})
+        if requested or requested_setup:
             state = c.state(c.read_json(home / 'state.json', 'state', default=c.empty_state()))
+            def observe():
+                return (reuse.observe(root, requested, state, home) if requested else {},
+                        setup_reuse.observe(root, requested_setup, state, home) if requested_setup else {})
             try:
-                bundles = reuse.observe(root, requested, state, home)
+                bundles, setups = observe()
             except c.MaskError as error:
                 if getattr(args, 'expect_plan_hash', None) is not None:
-                    c.fail('plan.stale', 'Reusable source roles changed; inspect a new preview.', 4, cause=error.as_dict())
+                    c.fail('plan.stale', 'Reusable source roles or setup changed; inspect a new preview.', 4, cause=error.as_dict())
                 raise
-            entry['reusable_roles'] = entry.get('reusable_roles', {}) | {coordinate: c.digest(bundle) for coordinate, bundle in bundles.items()}
+            if bundles:
+                entry['reusable_roles'] = entry.get('reusable_roles', {}) | {coordinate: c.digest(bundle) for coordinate, bundle in bundles.items()}
+            if setups:
+                entry['reusable_setup'] = entry.get('reusable_setup', {}) | {coordinate: [action['action'] for action in value['actions']]
+                                                                            for coordinate, value in setups.items()}
         proposal['approvals'][str(root)] = entry
         selected_approval = entry
     elif root is not None:
         proposal['approvals'].pop(str(root), None)
         if root.is_dir() and authorized(root, proposal):
             c.fail('integration.inherited_authority', 'Revoke the linked-worktree or repository-boundary approval that grants this root authority.', 4)
-    plan_hash = c.digest(dict(before=approval, after=proposal))
+    approved_setup = setup_reuse.approvals(root, setups)
+    plan_hash = c.digest(dict(before=approval, after=proposal, **(dict(setup=approved_setup) if setups else {})))
     if getattr(args, 'expect_plan_hash', plan_hash) != plan_hash:
         c.fail('plan.stale', 'Integration approval changed; inspect a new preview.', 4)
     output['data'] = dict(root=str(root) if root is not None else None, plan_hash=plan_hash, approval=selected_approval)
     if requested:
         output['data']['reusable_roles'] = [dict(coordinate=key, source_root=str(root), common_dir=selected_approval['common_dir'], **reuse.public(value))
                                             for key, value in bundles.items()]
+    if requested_setup:
+        output['data'].update(reusable_setup=[dict(value, coordinate=key, source_root=str(root), common_dir=selected_approval['common_dir'])
+                                              for key, value in setups.items()], setup_reuse_terms=setup_reuse.TERMS)
+    if requested or requested_setup:
         if not output['dry_run'] and getattr(args, 'expect_plan_hash', None) is None:
-            c.fail('confirmation.required', 'Preview reusable roles with --dry-run, then review the exact plan with --approve-plan HASH.', 4)
+            c.fail('confirmation.required', 'Preview reusable roles or setup with --dry-run, then review the exact plan with --approve-plan HASH.', 4)
     needs_cache = any(c.kind(reuse.location(home, c.digest(bundle))) == 'missing' for bundle in bundles.values())
-    output['would_change'] = proposal != approval or needs_cache
+    needs_record = not all(setup_reuse.is_recorded(home, value) for value in approved_setup)
+    output['would_change'] = proposal != approval or needs_cache or needs_record
     if output['would_change']:
         output['actions'] = [dict(kind=args.command, status='planned', path=str(home / 'integration.json'))]
         if not output['dry_run']:
             before = c.read_text(home / 'integration.json', 'integration', missing=True)
             if policy(home) != approval:
                 c.fail('plan.stale', 'Integration policy changed.', 4)
-            if bundles:
-                if reuse.observe(root, requested, state, home) != bundles:
-                    c.fail('plan.stale', 'Source role files or inputs changed since observation.', 4)
+            if bundles or setups:
+                if observe() != (bundles, setups):
+                    c.fail('plan.stale', 'Source role files, inputs or setup changed since observation.', 4)
                 reuse.save(home, bundles)
+                setup_reuse.save(home, approved_setup)
             c.atomic_text(home / 'integration.json', c.text_json(proposal), before)
             output.update(changed=True, transaction='committed')
 
@@ -363,7 +381,11 @@ def ensure(args, output, home):
                 planned['would_change'] = True
     # Declared setup actions (RFC-MASK-0019 section 5): their frozen identities bind the reviewed plan hash.
     setups = setup.proposals(planned, repair=repair)
-    planned['plan_hash'] = c.digest(dict(plan=planned['plan_hash'], controls=planned['intent']['controls'], **(dict(setup=[row['fingerprint'] for row in setups if 'fingerprint' in row]) if setups else {})))
+    # Role restoration above comes first. Only then may this one event rely on setup approved earlier.
+    reusable, refused = {}, []
+    if event == 'worktree-setup' and root is not None and not getattr(args, 'check', False) and not inactive and not planned['blockers']:
+        reusable, refused = setup_reuse.decide(planned, home, root, setups)
+    planned['plan_hash'] = c.digest(dict(plan=planned['plan_hash'], controls=planned['intent']['controls'], **(dict(reused_setup=reusable) if reusable else {}), **(dict(setup=[row['fingerprint'] for row in setups if 'fingerprint' in row]) if setups else {})))
     if policy_after != policy_before:
         planned['actions'].append(dict(kind='integration.record', status='planned', path=str(home / 'integration.json')))
         planned['would_change'] = True
@@ -384,9 +406,14 @@ def ensure(args, output, home):
             consent.require(args, output, proposal)
     # Declared workflow prerequisites (RFC-MASK-0019): links alone are not complete readiness. Setup consent is
     # settled before any write; a decline continues without it (links still apply, readiness stays incomplete).
+    setup_reuse.apply(output, setups, reusable, refused)
     if setups:
         setup.authorize(args, output, planned, setups)
     incomplete = [entry for entry in planned.get('workflow_readiness', []) if not entry['complete']]
+    if output['dry_run'] and reusable:
+        # The real event would complete these skills, so only the others keep this preview incomplete.
+        planned['would_change'] = True
+        incomplete = [entry for entry in incomplete if any(not skill['complete'] and skill['skill'] not in reusable for skill in entry['skills'])]
     if getattr(args, 'check', False):
         if not planned['would_change']:
             fs.pinned.verify_artifacts(planned['intent']['after_state'], [str(root) for root in roots], home)

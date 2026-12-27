@@ -143,7 +143,7 @@ def backup_files(pending, home):
     files.extend((entry['root'], entry['relative'], entry['before']) for entry in pending.get('retired_files', []))
     setup = pending.get('setup') or {}
     lock = setup.get('lock') or {}
-    if setup.get('granted_by') in ('repair', 'approve-plan', 'prompt') and lock.get('before') is not None and lock['before'] != lock['after']:
+    if setup.get('granted_by') in ('repair', 'approve-plan', 'prompt', 'reused-approval') and lock.get('before') is not None and lock['before'] != lock['after']:
         files.append((setup['root'], lock['relative'], lock['before']))
     if not files:
         return []

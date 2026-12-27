@@ -17,6 +17,12 @@ The public API is the CLI, not these internal files. This page describes the cur
 
 Root identity is an available-platform consistency check. A replacement directory occupying the same path needs separate authorization. Validate each registry key against its canonical root and recompute each relative link path from its agent and skill; the on-disk link's raw value must still agree before unlink. Desired links derive from the live declaration and lock, not the cached `last_manifest`. A true no-op does not increment `generation` or rewrite cached fields, and read-only inspections write nothing.
 
+## Setup approvals
+
+`MASK_HOME/approved-setup/<identity hex>.json` records one explicitly approved setup action of one exact package: `coordinate`, `package_sha256`, `action`, `entrypoint`, `parameters` and `timeout_seconds`, whose digest is the file name, plus `payload_digest` and `approved_root` for cleanup and inspection. A record is written under the writer lock after complete publication or by an approved `--reuse-setup` grant, never by a reused run or by recovery. A damaged record gives no authority, and a fresh approval replaces it.
+
+`integration.json` holds the grants. A linked-worktree approval may carry `reusable_setup`, a map from package coordinate to sorted action IDs. A record without a grant, or a grant without a record, runs nothing.
+
 ## Caches and store
 
 - `MASK_HOME/sources/<alias>-<digest prefix>.git` is one bare Git cache per tap, marked by `mask-source.json`. `tap` never fetches; `install`, `upgrade` and `tap fetch` acquire into it.

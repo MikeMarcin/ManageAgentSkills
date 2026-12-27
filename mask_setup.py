@@ -4,7 +4,8 @@ A package may declare that a native role is produced by a Python setup action
 instead of shipping its bytes. MASK offers such an action only when a selected
 generated role has no coherent checked-in lock, only under exact consent
 (``package.setup`` through ``mask_consent``; never ``--yes``, never a check, dry
-run, event or redirected invocation), and runs it through one fixed interface:
+run, event or redirected invocation; ``mask_setup_reuse`` is the one opted-in
+exception), and runs it through one fixed interface:
 the selected MASK interpreter, the entrypoint frozen in a task-private copy of
 the selected package, ``--repo-root``/``--output-root``/``--request-file`` as
 separate arguments, an inert JSON request, an owned process tree with bounded
@@ -29,6 +30,7 @@ import mask_core as c
 import mask_adapters as adapters
 import mask_consent as consent
 import mask_fs as fs
+import mask_setup_reuse as setup_reuse
 import mask_workflow as workflow
 
 REQUEST_SCHEMA = 'mask.setup-request.v1'
@@ -170,7 +172,7 @@ def authorize(args, output, planned, rows):
     data['confirmation'] = proposal
     if output['dry_run'] or getattr(args, 'check', False) or getattr(args, 'event', 'manual') != 'manual':
         for row in live:
-            row.update(state='not_run', detail='check, dry-run and event invocations never run package code')
+            row.update(state='not_run', detail='this check, preview or event did not run package code')
         return
     if 'package.setup' in (getattr(args, 'declined', None) or ()):
         for row in live:
@@ -386,6 +388,8 @@ def publish(output, home, replan, rows):
             c.fail('plan.stale', 'Package bytes changed while freezing the setup snapshot; nothing ran.', 4)
         outputs = {}
         for index, row in enumerate(rows):
+            if row['granted_by'] == setup_reuse.GRANTED_BY:
+                setup_reuse.recheck(home, replan(), rows, ran=ran)
             ran = True
             progress.phase(f"Running {row['subject']}", root=root)
             outputs.update(run_action(stage / f'action-{index}', package_root, root, row))
@@ -396,7 +400,7 @@ def publish(output, home, replan, rows):
         report = recheck(after, rows, ran=True)
         from mask_repair import check_retired_snapshot
         check_retired_snapshot(base, after)
-        if rows[0].get('granted_by') in ('repair', 'approve-plan', 'prompt'):
+        if rows[0].get('granted_by') in ('repair', 'approve-plan', 'prompt', setup_reuse.GRANTED_BY):
             for role in report['roles']:
                 key = (role['agent'], role['name'])
                 if key in outputs and role.get('observed_sha256') != observed_roles.get(key):
@@ -440,6 +444,7 @@ def publish(output, home, replan, rows):
                 if row['state'] in ('granted', 'proposed'):
                     row.update(state='failed', reason='post-run', detail=UNKNOWN_EFFECTS)
         raise
+    setup_reuse.remember(home, after, rows, output)
 
 
 # --- journal seam (validated by mask_fs before any recovery effect) ---------
@@ -454,7 +459,7 @@ def validate_journal(pending):
             or not isinstance(facts['coordinate'], str) or not consent.GRANT_RE.fullmatch(facts['coordinate'] + ':x') or not facts['coordinate'].endswith('/' + facts['skill'])
             or any(not isinstance(facts[key], str) for key in ('package_sha256', 'descriptor_sha256', 'role_inputs_sha256'))
             or not isinstance(facts['interpreter'], dict) or set(facts['interpreter']) != {'executable', 'version'} or any(not isinstance(item, str) for item in facts['interpreter'].values())
-            or facts['granted_by'] not in ('prompt', 'allow-setup', 'repair', 'approve-plan')
+            or facts['granted_by'] not in (*setup_reuse.EXPLICIT, setup_reuse.GRANTED_BY)
             or not isinstance(facts['actions'], list) or not 1 <= len(facts['actions']) <= workflow.LIMITS['setup']):
         c.fail('recovery.conflict', 'Unsafe pending setup facts.', 8)
     for action in facts['actions']:

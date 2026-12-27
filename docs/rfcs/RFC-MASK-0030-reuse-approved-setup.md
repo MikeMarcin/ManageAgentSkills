@@ -38,7 +38,8 @@ same script from the same bytes.
 
 The record excludes consumer inputs, root, target agents and interpreter version.
 Keep the approving root for inspection. Failed, declined or partly preserved setup
-creates no record, and neither does a reused run. Mutable development links are
+creates no record, and neither does a reused run or the recovery of an interrupted
+publication. Mutable development links are
 ineligible. If the record cannot be saved, setup still succeeds with a warning.
 
 ### Opt in
