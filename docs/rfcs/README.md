@@ -69,4 +69,4 @@ Reconcile live IDs before adopting packet IDs. Keep original packet IDs in prove
 
 | RFC-MASK-0029 | Implementing | Prepare native skill roles before a worktree session starts |
 
-| RFC-MASK-0030 | Accepted | Reuse approved setup in linked worktrees |
+| RFC-MASK-0030 | Auto-Verified | Reuse approved setup in linked worktrees |

@@ -1,7 +1,7 @@
 ---
 id: "RFC-MASK-0030"
 title: "Reuse approved setup in linked worktrees"
-status: "Accepted"
+status: "Auto-Verified"
 ---
 
 # Reuse approved setup in linked worktrees
@@ -39,8 +39,8 @@ same script from the same bytes.
 The record excludes consumer inputs, root, target agents and interpreter version.
 Keep the approving root for inspection. Failed, declined or partly preserved setup
 creates no record, and neither does a reused run or the recovery of an interrupted
-publication. Mutable development links are
-ineligible. If the record cannot be saved, setup still succeeds with a warning.
+publication. Mutable development links are ineligible. If the record cannot be
+saved, setup still succeeds with a warning.
 
 ### Opt in
 
@@ -129,4 +129,4 @@ All checks use the public CLI in disposable repositories and MASK homes.
 ## Execution record
 
 The implementation and acceptance record is
-[MASK-0163](../issues/30-in-progress/MASK-0163-reuse-approved-setup.md).
+[MASK-0163](../issues/60-done/MASK-0163-reuse-approved-setup.md).
