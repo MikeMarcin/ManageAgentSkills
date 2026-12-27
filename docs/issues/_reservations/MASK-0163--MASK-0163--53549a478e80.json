@@ -1,0 +1,10 @@
+{
+  "schema": "implement-rfc.reservation.v1",
+  "ids": [
+    "MASK-0163"
+  ],
+  "reserve_for": "reuse-approved-setup",
+  "purpose": "",
+  "created": "2026-12-27T08:24:53.336598+00:00",
+  "base": "972aae2599178e16c9992dbef594c5d0f98d82d9"
+}
