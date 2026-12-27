@@ -2,7 +2,7 @@
 schema: "implement-rfc.card.v1"
 id: "MASK-0163"
 title: "Reuse approved setup in linked worktrees"
-status: "Ready"
+status: "In Progress"
 rfcs: ["RFC-MASK-0030"]
 closeout_for: ["RFC-MASK-0030"]
 depends_on: []

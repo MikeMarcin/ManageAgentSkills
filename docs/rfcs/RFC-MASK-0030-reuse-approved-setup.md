@@ -128,4 +128,4 @@ All checks use the public CLI in disposable repositories and MASK homes.
 ## Execution record
 
 The implementation and acceptance record is
-[MASK-0163](../issues/20-ready/MASK-0163-reuse-approved-setup.md).
+[MASK-0163](../issues/30-in-progress/MASK-0163-reuse-approved-setup.md).
