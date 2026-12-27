@@ -12,7 +12,7 @@ acceptance: [{"criterion":"RFC-MASK-0030-AC01","outcome":"pass","revision":"ac15
 
 # Reuse approved setup in linked worktrees
 
-RFC_BASE_SHA: `972aae2599178e16c9992dbef594c5d0f98d82d9`. Planned cards: this one.
+RFC_BASE_SHA: 972aae2599178e16c9992dbef594c5d0f98d82d9. Planned cards: this one.
 
 Deliver [RFC-MASK-0030](../../rfcs/RFC-MASK-0030-reuse-approved-setup.md): record
 approved setup, let a project opt in with `integration approve --reuse-setup`, and
