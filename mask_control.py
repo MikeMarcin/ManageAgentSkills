@@ -21,6 +21,10 @@ MAX_DEVICES = 64
 MAX_TTL = 30 * 24 * 3600
 OPERATIONS = ('install', 'update', 'remove', 'cancel')
 GIT_OID = re.compile(r'[0-9a-f]{40}')
+INTENT_DIGEST = re.compile(r'sha256:[a-f0-9]{64}')
+EMPTY_ANCHOR = dict(sequence=0, intent=None)
+CONTROL_LOCK = 'fleet-control.lock'
+SIGNER_LOCK = 'fleet-control-signer.lock'
 
 
 def invalid(message):
@@ -91,6 +95,132 @@ def validate_profile(profile):
     return profile
 
 
+def check_anchor(anchor):
+    c.fields(anchor, ('sequence', 'intent'), family='fleet', versions=())
+    sequence = fleet.number(anchor['sequence'])
+    if sequence > MAX_HISTORY or (sequence == 0 and anchor != EMPTY_ANCHOR) or (
+            sequence and (not isinstance(anchor['intent'], str) or not INTENT_DIGEST.fullmatch(anchor['intent']))):
+        invalid('Invalid signed history trust anchor.')
+
+
+def signer_trust(home, control, primary):
+    value = fleet.data(fleet.path(home, 'control-signer'), missing=True)
+    if value is not None:
+        c.fields(value, ('schema_version', 'channel', 'primary', 'key', 'after', 'through'), family='fleet')
+        if (value['channel'] != channel(control) or fleet.identity(value['primary'], 'controller') != fleet.public(primary)
+                or value['key'] == primary['key']):
+            invalid('Auxiliary trust names a different control channel or primary identity.')
+        fleet.key_facts(value['key'])
+        check_anchor(value['after'])
+        if value['through'] is not None:
+            check_anchor(value['through'])
+            if value['through']['sequence'] < value['after']['sequence']:
+                invalid('Revocation cannot precede auxiliary trust admission.')
+    return value
+
+
+def trust_key(trust, sequence):
+    if (trust and sequence > trust['after']['sequence'] and
+            (trust['through'] is None or sequence <= trust['through']['sequence'])):
+        return trust['key']
+    return None
+
+
+def history_anchor(events, name):
+    if name == 'empty':
+        return EMPTY_ANCHOR
+    fleet.identifier(name)
+    for entry in events:
+        if entry['operation'] == name:
+            return dict(sequence=entry['sequence'], intent=intent_digest(entry))
+    c.fail('fleet.operation_unknown', 'The authenticated history does not contain the requested trust anchor.', 4)
+
+
+def observed_anchor(home, control, controller):
+    if ('signing_key' not in controller or 'signer_key' in controller
+            or fleet.private_key(Path(controller['signing_key'])) != controller['key']):
+        c.fail('fleet.signer_denied', 'Observed admission requires the original local controller key.', 4)
+    anchor = fleet.data(high_water_path(home, control), missing=True)
+    if anchor is None:
+        c.fail('fleet.control_unobserved', 'No authenticated history head has been recorded for this control channel.', 4)
+    check_anchor(anchor)
+    if not anchor['sequence']:
+        c.fail('fleet.control_unobserved', 'Observed admission requires a nonempty authenticated history prefix.', 4)
+    return anchor
+
+
+def signer_command(args, output, home):
+    control = settings(home)
+    controller = fleet.get_identity(home, 'controller', missing=True)
+    if controller is None:
+        policy = fleet.current_authority(home)
+        if policy.get('revoked'):
+            c.fail('fleet.controller_revoked', 'The local controller authority is revoked.', 4)
+        controller = policy['controller']
+    primary = fleet.public(controller)
+    before = signer_trust(home, control, primary)
+    output['data'].update(control=control, identity=primary)
+    if args.command.endswith('.show'):
+        if before:
+            output['data']['history_signer'] = fleet.signer_view(before)
+        if getattr(args, 'history', False):
+            with snapshot(home, control, primary) as history:
+                head = history.events[-1] if history.events else None
+                output['data']['history_head'] = (dict(commit=history.head, operation=head['operation'],
+                                                       sequence=head['sequence'], intent=intent_digest(head))
+                                                   if head else dict(commit=None, operation=None, **EMPTY_ANCHOR))
+        return
+    revoke = args.command.endswith('revoke-signer')
+    key = None if revoke else fleet.read_public_key(args.signer_key)
+    if revoke and not before:
+        c.fail('fleet.signer_denied', 'No auxiliary desired history signer has been admitted here.', 4)
+    if not revoke and (key == primary['key'] or before and key != before['key']):
+        c.fail('fleet.signer_exists', 'Use a different key from the primary and preserve any previously admitted auxiliary key.', 4)
+    device = fleet.get_identity(home, 'device', missing=True)
+    if device and key == device['key']:
+        fleet.invalid('The auxiliary and device signing keys must differ.')
+    observed = not revoke and args.after == 'observed'
+    if revoke and args.through == 'admission':
+        anchor = before['after']
+    elif observed:
+        anchor = observed_anchor(home, control, controller)
+    else:
+        with snapshot(home, control, primary, proposed_key=key if before is None else None) as history:
+            name = args.through if revoke else args.after
+            if not revoke and name == 'head':
+                name = history.events[-1]['operation'] if history.events else 'empty'
+            anchor = history_anchor(history.events, name)
+            if not revoke and before is None:
+                primary_prefix = next((i for i, entry in enumerate(history.events) if 'signer' in entry),
+                                      len(history.events))
+                if anchor['sequence'] != primary_prefix:
+                    invalid('First admission must pin the full primary prefix before any auxiliary signatures.')
+    if revoke:
+        if anchor['sequence'] < before['after']['sequence'] or (
+                before['through'] is not None and anchor['sequence'] > before['through']['sequence']):
+            invalid('The reviewed revocation cannot expand the admitted history range.')
+        candidate = dict(before, through=anchor)
+    else:
+        candidate = dict(schema_version=1, channel=channel(control), primary=primary, key=key, after=anchor,
+                         through=None)
+        if before and candidate != before:
+            c.fail('fleet.signer_exists', 'Existing auxiliary trust cannot be replaced or reactivated.', 4)
+    output['data']['history_signer'] = fleet.signer_view(candidate)
+    if observed:
+        output['data']['history_anchor_source'] = 'local_observation'
+    fleet.review(output, args, candidate, before)
+    if output['dry_run']:
+        return
+    with c.writer_lock(home, name=SIGNER_LOCK), (c.writer_lock(home, name=CONTROL_LOCK) if observed else nullcontext()):
+        if settings(home) != control or signer_trust(home, control, primary) != before:
+            c.fail('plan.stale', 'Local history trust changed; preview the trust operation again.', 4)
+        if observed and (fleet.get_identity(home, 'controller') != controller
+                         or observed_anchor(home, control, controller) != anchor):
+            c.fail('plan.stale', 'The locally observed history anchor changed; preview again.', 4)
+        if fleet.put(fleet.path(home, 'control-signer'), candidate, before):
+            output.update(changed=True, transaction='committed')
+
+
 def target_key(target):
     return target['device'], target['scope']
 
@@ -98,7 +228,9 @@ def target_key(target):
 def validate(value, control, signer):
     fields = ('schema_version', 'channel', 'controller', 'epoch', 'sequence', 'parent', 'operation', 'action',
               'created_at', 'expires', 'targets', 'input', 'source_effect')
-    c.fields(value, fields, family='fleet')
+    c.fields(value, fields, ('signer',), family='fleet')
+    if 'signer' in value:
+        fleet.signer_marker(value['signer'])
     if value['channel'] != channel(control) or value['controller'] != signer['id']:
         invalid('Desired revision names a different control channel or signer.')
     for key in ('epoch', 'sequence', 'created_at', 'expires'):
@@ -132,7 +264,7 @@ def validate(value, control, signer):
     keys = []
     for target in targets:
         c.fields(target, ('name', 'device', 'device_epoch', 'scope', 'scope_type', 'profile'),
-                 ('identity', 'binding', 'blocked'), family='fleet')
+                 ('identity', 'binding', 'authority', 'blocked'), family='fleet')
         fleet.token(target['name'])
         fleet.identifier(target['device'])
         fleet.number(target['device_epoch'], minimum=1)
@@ -141,8 +273,11 @@ def validate(value, control, signer):
         fleet.token(target['scope'])
         if 'identity' in target and fleet.identity(target['identity'], 'device')['id'] != target['device']:
             invalid('Frozen target device identity differs from its enrolled ID.')
-        if 'binding' in target and (not isinstance(target['binding'], str) or not re.fullmatch(r'sha256:[a-f0-9]{64}', target['binding'])):
-            invalid('Frozen target binding requires an exact fingerprint.')
+        for key in ('binding', 'authority'):
+            if key in target and (not isinstance(target[key], str) or not INTENT_DIGEST.fullmatch(target[key])):
+                invalid('Frozen target binding or authority requires an exact fingerprint.')
+        if 'authority' in target and ('identity' not in target or 'binding' in target):
+            invalid('Portable target authority requires an exact device identity.')
         if 'blocked' in target and (not isinstance(target['blocked'], str) or not re.fullmatch(r'[a-z0-9_.]{1,96}', target['blocked'])):
             invalid('Invalid target preflight blocker.')
         keys.append(target_key(target))
@@ -170,7 +305,8 @@ def event(control, signer, history, action, operation, targets, input, source_ef
     value = dict(schema_version=1, channel=channel(control), controller=signer['id'], epoch=control['epoch'],
                  sequence=parent['sequence'] + 1 if parent else 1, parent=intent_digest(parent) if parent else None,
                  operation=operation, action=action, created_at=now, expires=now + ttl,
-                 targets=sorted(targets, key=target_key), input=input, source_effect=source_effect)
+                 targets=sorted(targets, key=target_key), input=input, source_effect=source_effect,
+                 **fleet.signing_marker(signer))
     return validate(value, control, signer)
 
 
@@ -180,6 +316,14 @@ class History:
     root: Path
     head: str | None
     events: list
+    trust: dict | None = None
+    home: Path | None = None
+
+    def check_publisher(self, signer, sequence):
+        if self.home is not None and signer_trust(self.home, self.control, signer) != self.trust:
+            c.fail('fleet.signer_denied', 'Local history trust changed while preparing publication.', 4)
+        marker = fleet.signing_marker(signer).get('signer')
+        fleet.verification_key(signer, marker, trust_key(self.trust, sequence))
 
     def operation(self, operation):
         return next((entry for entry in self.events if entry['operation'] == operation), None)
@@ -228,13 +372,12 @@ def remote_head(root, control, ref=REF):
     return commit
 
 
-def read_history(root, head, control, signer):
+def read_history(root, head, control, signer, trust=None):
     entries = []
     seen = set()
-    if head is None:
-        return entries
-    commits = c.git(root, 'rev-list', '--max-count=' + str(MAX_HISTORY + 1), '--reverse', '--parents', head).splitlines()
-    if not commits or len(commits) > MAX_HISTORY:
+    commits = c.git(root, 'rev-list', '--max-count=' + str(MAX_HISTORY + 1), '--reverse', '--parents',
+                    head).splitlines() if head is not None else []
+    if (head is not None and not commits) or len(commits) > MAX_HISTORY:
         invalid('Control history exceeds its supported revision bound.')
     parent_commit, parent_intent, epoch = None, None, 0
     for line in commits:
@@ -247,7 +390,8 @@ def read_history(root, head, control, signer):
         packet = fleet.record(raw)
         c.fields(packet, ('intent', 'signature'), family='fleet')
         value = validate(packet['intent'], control, signer)
-        fleet.verify(value, packet['signature'], signer, NAMESPACE)
+        key = fleet.verification_key(signer, value.get('signer'), trust_key(trust, value['sequence']))
+        fleet.verify(value, packet['signature'], key, NAMESPACE)
         if (value['parent'] != parent_intent or value['sequence'] != len(entries) + 1
                 or not epoch <= value['epoch'] <= control['epoch'] or value['operation'] in seen):
             invalid('Control history has a forked intent, reused operation, stale epoch or invalid sequence.')
@@ -260,6 +404,11 @@ def read_history(root, head, control, signer):
         entries.append(value)
         seen.add(value['operation'])
         parent_commit, parent_intent, epoch = commit, intent_digest(value), value['epoch']
+    if trust:
+        for anchor in (trust['after'], trust['through']):
+            if anchor and anchor['sequence'] and (len(entries) < anchor['sequence'] or
+                    intent_digest(entries[anchor['sequence'] - 1]) != anchor['intent']):
+                invalid('Control history does not include the exact reviewed auxiliary trust prefix.')
     return entries
 
 
@@ -278,7 +427,7 @@ def check_fresh(home, history):
 def remember(home, history):
     if not history.events:
         return
-    with c.writer_lock(home, name='fleet-control.lock'):
+    with c.writer_lock(home, name=CONTROL_LOCK):
         check_fresh(home, history)
         pathname = high_water_path(home, history.control)
         before = fleet.data(pathname, missing=True)
@@ -287,7 +436,13 @@ def remember(home, history):
 
 
 @contextmanager
-def snapshot(home, control, signer):
+def snapshot(home, control, signer, *, proposed_key=None):
+    trust = signer_trust(home, control, signer)
+    read_trust = trust
+    if trust is None and proposed_key is not None:
+        # A first review can inspect an already mixed history. The caller must
+        # only admit after a verified primary prefix and approve its digest.
+        read_trust = dict(key=proposed_key, after=EMPTY_ANCHOR, through=None)
     with tempfile.TemporaryDirectory(prefix='mask-control-') as temporary:
         root = Path(temporary)
         c.git(root, '-c', 'init.templateDir=', 'init', '--bare', '--object-format=sha1', mutating=True)
@@ -301,19 +456,25 @@ def snapshot(home, control, signer):
             bound_fetch()
             if c.git(root, 'rev-parse', 'FETCH_HEAD^{commit}') != head:
                 c.fail('fleet.control_conflict', 'Control ref moved during fetch. Read the new head and retry.', 4)
-        history = History(control, root, head, read_history(root, head, control, signer))
+        history = History(control, root, head, read_history(root, head, control, signer, read_trust), trust, home)
         check_fresh(home, history)
         yield history
 
 
 def publish(history, value, signer):
+    with (c.writer_lock(history.home, name=SIGNER_LOCK) if history.home is not None else nullcontext()):
+        return publish_locked(history, value, signer)
+
+
+def publish_locked(history, value, signer):
     validate(value, history.control, signer)
     if len(history.events) >= MAX_HISTORY:
         invalid('Control history has reached its revision limit.')
     expected = event(history.control, signer, history.events, value['action'], value['operation'],
                      value['targets'], value['input'], value['source_effect'], ttl=value['expires'] - value['created_at'])
-    if (value['parent'], value['sequence'], value['epoch']) != (expected['parent'], expected['sequence'], expected['epoch']):
+    if any(value.get(key) != expected.get(key) for key in ('parent', 'sequence', 'epoch', 'signer')):
         invalid('Publication does not extend the authenticated desired head.')
+    history.check_publisher(signer, value['sequence'])
     if history.operation(value['operation']) is not None:
         invalid('This operation is already present in the control history.')
     if value['action'] == 'cancel':

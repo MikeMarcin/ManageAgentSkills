@@ -166,7 +166,8 @@ With a device’s central tap grant, use `mask fleet tap` to list managed taps,
 target a subset. Fetch a newly added tap on the controller before using it to
 resolve skills.
 See the [enrollment guide](docs/guides/fleet-enrollment.md) and
-[rollout guide](docs/guides/fleet-rollouts.md).
+[rollout guide](docs/guides/fleet-rollouts.md). Two machines can independently
+control the same fleet with [separately reviewed signing keys](docs/guides/fleet-enrollment.md#share-the-controller-with-a-second-machine).
 
 ## Learn more
 

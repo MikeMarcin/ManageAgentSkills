@@ -1333,8 +1333,29 @@ def render_fleet(data, output):
     if data.get('host_fingerprint'):
         endpoint = data['endpoint']
         lines.append(f"  SSH {clean(data['alias'])} ({clean(endpoint['hostname'])}:{endpoint['port']}), {clean(data['host_fingerprint'])}")
-        if data['revoked']:
-            lines.append('  Device binding revoked.')
+    if data.get('transport') == 'local':
+        lines.append('  Same-home signed RPC')
+    if data.get('revoked'):
+        lines.append('  Device binding revoked.')
+    if data.get('signer'):
+        lines.append(f"  Local auxiliary signer {clean(data['signer'])}")
+    if auxiliary := data.get('auxiliary_signer'):
+        state = 'revoked' if auxiliary['revoked'] else 'trusted'
+        lines.append(f"  Device auxiliary signer {clean(auxiliary['fingerprint'])} ({state})")
+    if control := data.get('control'):
+        lines.append(f"  Desired Git repository {clean(control['repository'])}, epoch {control['epoch']}")
+        if control.get('receipts'):
+            lines.append(f"  Separate receipt repository {clean(control['receipts'])}")
+    if history := data.get('history_signer'):
+        lines.append(f"  Desired history auxiliary signer {clean(history['fingerprint'])}")
+        after = history['after']
+        lines.append(f"  Admitted after sequence {after['sequence']} ({clean(after['intent'] or 'empty')})")
+        if data.get('history_anchor_source') == 'local_observation':
+            lines.append('  Anchor from local authenticated Git history evidence')
+        if through := history['through']:
+            lines.append(f"  Revoked after sequence {through['sequence']} ({clean(through['intent'] or 'empty')})")
+    if head := data.get('history_head'):
+        lines.append(f"  Verified head at sequence {head['sequence']}, operation {clean(head['operation'] or 'empty')}")
     lines.extend(fleet_device_lines(data))
     policy = data.get('authority')
     if policy:
@@ -1477,6 +1498,9 @@ RENDERERS = {
                      'fleet.runner.enable', 'fleet.runner.disable', 'fleet.runner.status',
                      'fleet.runner.tick'), render_fleet_rollout),
     'fleet.controller.init': render_fleet, 'fleet.controller.show': render_fleet,
+    'fleet.controller.join': render_fleet,
+    'fleet.control.show': render_fleet, 'fleet.control.trust-signer': render_fleet, 'fleet.control.revoke-signer': render_fleet,
+    'fleet.device.trust-signer': render_fleet, 'fleet.device.revoke-signer': render_fleet,
     'fleet.device.init': render_fleet, 'fleet.device.descriptor': render_fleet,
     'fleet.device.authorize': render_fleet, 'fleet.device.revoke-controller': render_fleet,
     'fleet.device.enroll': render_fleet, 'fleet.device.revoke': render_fleet,

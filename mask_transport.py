@@ -8,6 +8,7 @@ import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import shlex
+import sys
 import tempfile
 
 import mask_core as c
@@ -19,6 +20,7 @@ PROBE_REVISION = c.digest(b'mask-fleet-capability-v1')
 HOST_KEY_ALIAS = 'mask-fleet-device'
 BINDING_FIELDS = ('schema_version', 'device', 'authority', 'host_key', 'launcher')
 PEER_FIELDS = (*BINDING_FIELDS, 'name', 'alias', 'ssh_config', 'endpoint', 'history', 'revoked')
+LOCAL_FIELDS = ('schema_version', 'device', 'authority', 'transport', 'name', 'history', 'revoked')
 
 
 def alias(value):
@@ -131,12 +133,48 @@ def ssh_args(peer, config, pins, auth):
             command(peer['launcher'], peer['device']['platform'])]
 
 
-def exchange(peer, packet, *, timeout=30, signed=False):
+def exchange(peer, packet, *, timeout=30, signed=False, home=None):
     intent = rpc.intent_shape(packet['intent'])
     if peer.get('revoked') or (intent['device'], intent['controller'], intent['epoch']) != (
             peer['device']['id'], peer['authority']['controller']['id'], peer['authority']['epoch']):
         c.fail('fleet.binding_changed', 'The request does not match the active enrolled binding.', 4)
     context = dict(operation=intent['id'], intent_digest=rpc.request_digest(intent))
+    if peer.get('transport') == 'local':
+        raw = local_exchange(home, peer, packet, timeout, context)
+    else:
+        raw = ssh_exchange(peer, packet, timeout, context)
+    try:
+        response = rpc.checked_response(raw, intent, peer['device'])
+        return rpc.read_frame(io.BytesIO(raw)) if signed else response
+    except c.MaskError as error:
+        c.fail('fleet.response_unverified', 'The device response could not be verified. Query the durable operation.',
+               4, outcome='unknown', refusal=error.code, **context)
+
+
+def local_exchange(home, peer, packet, timeout, context):
+    if home is None:
+        fleet.invalid('Same-home transport requires the active local MASK home.')
+    observed = fleet.descriptor(home)
+    if any(observed[key] != peer[key] for key in ('device', 'authority')):
+        c.fail('fleet.binding_changed', 'The same-home device or its authority changed after enrollment.', 4)
+    argv = [sys.executable, '-B', str(Path(__file__).resolve().with_name('mask.py')),
+            '--home', str(home), 'rpc', '--stdio']
+    with tempfile.TemporaryFile() as request:
+        request.write(rpc.frame(packet))
+        request.seek(0)
+        try:
+            code, raw, _ = c.contained_run(argv, os.environ, timeout=timeout, max_output=rpc.MAX_FRAME + 4,
+                                            max_error=32768, input_file=request,
+                                            family='fleet.local', name='Same-home MASK RPC')
+        except (OSError, c.MaskError):
+            code = 1
+    if code:
+        c.fail('fleet.transport_unknown', 'Same-home RPC ended before a signed response was available.',
+               4, outcome='unknown', **context)
+    return raw
+
+
+def ssh_exchange(peer, packet, timeout, context):
     address, auth = config_for(peer['alias'], peer['ssh_config'])
     if address != peer['endpoint']:
         c.fail('fleet.endpoint_changed', 'The SSH alias no longer resolves to the enrolled endpoint.', 4)
@@ -163,20 +201,15 @@ def exchange(peer, packet, *, timeout=30, signed=False):
             c.fail('fleet.ssh_auth_required', 'The enrolled SSH endpoint needs existing noninteractive public-key authentication.', 4, **context)
         c.fail('fleet.transport_unknown', 'SSH ended before a signed response was available. Query the durable operation.',
                4, outcome='unknown', **context)
-    try:
-        response = rpc.checked_response(raw, intent, peer['device'])
-        return rpc.read_frame(io.BytesIO(raw)) if signed else response
-    except c.MaskError as error:
-        c.fail('fleet.response_unverified', 'The device response could not be verified. Query the durable operation.',
-               4, outcome='unknown', refusal=error.code, **context)
+    return raw
 
 
-def probe(peer, controller, *, timeout=30):
+def probe(peer, controller, *, timeout=30, home=None):
     expected = peer['authority']
     if fleet.public(controller) != expected['controller']:
         c.fail('fleet.controller_changed', 'The binding names a different local controller identity.', 4)
     packet = rpc.request(controller, peer['device'], expected, 'capabilities', {}, revision=PROBE_REVISION)
-    response = exchange(peer, packet, timeout=timeout)
+    response = exchange_bound(home, peer, packet, timeout=timeout)
     if response['status'] != 'ok':
         c.fail(response['error']['code'], 'The enrolled device refused the signed capability probe.', 4)
     observed = response['data']
@@ -189,22 +222,41 @@ def peer_path(home, name):
     return fleet.path(home, 'devices/' + fleet.token(name))
 
 
+def exchange_bound(home, peer, packet, **kwargs):
+    if peer.get('transport') == 'local':
+        return exchange(peer, packet, home=home, **kwargs)
+    return exchange(peer, packet, **kwargs)
+
+
+def probe_bound(home, peer, controller, **kwargs):
+    if peer.get('transport') == 'local':
+        return probe(peer, controller, home=home, **kwargs)
+    return probe(peer, controller, **kwargs)
+
+
 def peer_record(value):
-    c.fields(value, PEER_FIELDS, family='fleet')
-    binding({key: value[key] for key in BINDING_FIELDS})
+    local = isinstance(value, dict) and value.get('transport') == 'local'
+    c.fields(value, LOCAL_FIELDS if local else PEER_FIELDS, family='fleet')
+    if local:
+        device = fleet.identity(value['device'], 'device')
+        authority = fleet.authority(value['authority'])
+        if device['key'] == authority['controller']['key']:
+            fleet.invalid('The device key must differ from the controller key.')
+    else:
+        binding({key: value[key] for key in BINDING_FIELDS})
+        alias(value['alias'])
+        if value['ssh_config'] is not None and (not isinstance(value['ssh_config'], str) or not Path(value['ssh_config']).is_absolute()):
+            fleet.invalid('Expected an absolute local SSH configuration path.')
+        endpoint(value['endpoint'])
     fleet.token(value['name'])
-    alias(value['alias'])
-    if value['ssh_config'] is not None and (not isinstance(value['ssh_config'], str) or not Path(value['ssh_config']).is_absolute()):
-        fleet.invalid('Expected an absolute local SSH configuration path.')
-    endpoint(value['endpoint'])
     if type(value['revoked']) is not bool or not isinstance(value['history'], list) or len(value['history']) > PEER_LIMIT:
         fleet.invalid('Invalid device revocation history.')
     for item in value['history']:
         c.fields(item, ('device', 'epoch', 'host_fingerprint'), family='fleet')
         fleet.identity(item['device'], 'device')
         fleet.number(item['epoch'], minimum=1)
-        if not isinstance(item['host_fingerprint'], str) or not re.fullmatch(r'SHA256:[A-Za-z0-9+/]{43}', item['host_fingerprint']):
-            fleet.invalid('Invalid revoked host fingerprint.')
+        if item['host_fingerprint'] is not None:
+            fleet.signer_marker(item['host_fingerprint'])
     return value
 
 
@@ -238,9 +290,21 @@ def peers(home, *, active=True):
 
 
 def view(peer):
-    return dict(name=peer['name'], alias=peer['alias'], device=peer['device'], authority=peer['authority'],
-                endpoint=peer['endpoint'], host_fingerprint=fleet.key_facts(peer['host_key']),
-                revoked=peer['revoked'], previous_bindings=len(peer['history']))
+    result = dict(name=peer['name'], device=peer['device'], authority=peer['authority'],
+                  revoked=peer['revoked'], previous_bindings=len(peer['history']))
+    if peer.get('transport') == 'local':
+        return dict(result, transport='local')
+    return dict(result, alias=peer['alias'], endpoint=peer['endpoint'], host_fingerprint=fleet.key_facts(peer['host_key']))
+
+
+def proposed_binding(home, args):
+    if getattr(args, 'local', False):
+        return dict(schema_version=1, transport='local', **fleet.descriptor(home))
+    proposed = binding(fleet.data(Path(args.binding).expanduser().absolute()))
+    config_path = getattr(args, 'ssh_config', None)
+    config_path = str(Path(config_path).expanduser().absolute()) if config_path else None
+    address, _ = config_for(args.ssh_config_alias, config_path)
+    return dict(proposed, alias=args.ssh_config_alias, ssh_config=config_path, endpoint=address)
 
 
 def same_device(left, right):
@@ -256,15 +320,11 @@ def enrollment(home, args, output):
             c.fail('fleet.device_unknown', 'No enrolled device has that name.', 4)
         candidate = dict(before, revoked=True)
     else:
-        proposed = binding(fleet.data(Path(args.binding).expanduser().absolute()))
-        config_path = getattr(args, 'ssh_config', None)
-        config_path = str(Path(config_path).expanduser().absolute()) if config_path else None
-        address, _ = config_for(args.ssh_config_alias, config_path)
-        candidate = dict(proposed, name=name, alias=args.ssh_config_alias, ssh_config=config_path, endpoint=address,
+        candidate = dict(proposed_binding(home, args), name=name,
                          history=list(before['history']) if before else [], revoked=False)
         if before and before['revoked']:
             candidate['history'].append(dict(device=before['device'], epoch=before['authority']['epoch'],
-                                             host_fingerprint=fleet.key_facts(before['host_key'])))
+                                             host_fingerprint=fleet.key_facts(before['host_key']) if 'host_key' in before else None))
         elif before and before != candidate:
             c.fail('fleet.device_exists', 'Revoke the existing binding before changing an enrolled device.', 4)
         for old in candidate['history']:
@@ -276,12 +336,17 @@ def enrollment(home, args, output):
     fleet.review(output, args, candidate, before)
     if not candidate['revoked']:
         controller = fleet.get_identity(home, 'controller')
-        output['data']['capabilities'] = probe(candidate, controller)
+        output['data']['capabilities'] = probe_bound(home, candidate, controller)
     if not output['dry_run']:
         with c.writer_lock(home):
             if not candidate['revoked']:
                 if fleet.get_identity(home, 'controller') != controller:
                     c.fail('fleet.controller_changed', 'Controller identity changed during enrollment.', 4)
+                if candidate.get('transport') == 'local':
+                    current = fleet.descriptor(home)
+                    if any(candidate[key] != current[key] for key in ('device', 'authority')):
+                        c.fail('fleet.binding_changed', 'Same-home authority changed during enrollment.', 4)
+                    fleet.device_signer(fleet.current_authority(home), fleet.signing_marker(controller).get('signer'))
                 registered = peers(home, active=False)
                 others = [peer for peer in registered if peer['name'] != name]
                 for peer in others:
@@ -316,7 +381,7 @@ def probe_all(home, args, output):
     def inspect(peer):
         result = dict(name=peer['name'], device_id=peer['device']['id'])
         try:
-            observed = probe(peer, controller, timeout=timeout)
+            observed = probe_bound(home, peer, controller, timeout=timeout)
             result['status'] = 'reachable'
             if args.command == 'fleet.capability':
                 result['capabilities'] = observed

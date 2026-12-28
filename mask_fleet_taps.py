@@ -171,12 +171,12 @@ def perform(home, intent, device, policy):
         return commit_catalog(home, raw, config, change['name'], after, observation, operation, intent['revision'])
 
 
-def inspect(peer, signer, change, timeout):
+def inspect(peer, signer, change, timeout, *, home=None):
     row = maintenance.target(peer)
     if not set(fleet.TAP_ACTIONS) <= set(peer['authority']['actions']):
         return dict(row, **maintenance.failure_row('fleet.tap_management_denied'))
     row = maintenance.inspect_target(peer, signer, 'tap-inspect', dict(change=change), timeout, row,
-                                     capability='tap_management')
+                                     capability='tap_management', home=home)
     if row['status'] != 'observed':
         return row
     observation = row['observation']
@@ -202,9 +202,9 @@ def inspect(peer, signer, change, timeout):
     return row
 
 
-def inspect_all(peers, signer, change, timeout):
+def inspect_all(home, peers, signer, change, timeout):
     with ThreadPoolExecutor(max_workers=min(8, len(peers))) as executor:
-        return list(executor.map(lambda peer: inspect(peer, signer, change, timeout), peers))
+        return list(executor.map(lambda peer: inspect(peer, signer, change, timeout, home=home), peers))
 
 
 def controller_observation(home, config, change, owner, devices):
@@ -266,7 +266,7 @@ def dispatch(args, output, home):
     timeout = rollout.timeout_option(args)
     if change is None:
         peers = rollout.choose_devices(args, home) if getattr(args, 'device', []) else transport.peers(home)
-        rows = inspect_all(peers, signer, None, timeout) if peers else []
+        rows = inspect_all(home, peers, signer, None, timeout) if peers else []
         output['data'].update(device_results=rows, controller_taps={
             name: summary(entry) for name, entry in config['sources'].items() if entry.get('fleet_owner') == signer['id']},
             complete=all(row['status'] == 'observed' for row in rows))
@@ -289,7 +289,7 @@ def dispatch(args, output, home):
             peers = rollout.choose_devices(args, home, default_all=True)
             plan = dict(change=change, devices=devices, controller_id=signer['id'],
                         controller=controller_observation(home, config, change, signer['id'], devices),
-                        targets=inspect_all(peers, signer, change, timeout))
+                        targets=inspect_all(home, peers, signer, change, timeout))
         digest = c.digest(plan)
         output['data'].update(plan=plan, plan_hash=digest, catalog_only=True)
         controller = plan['controller']

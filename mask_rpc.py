@@ -76,7 +76,9 @@ def frame(message):
 
 
 def intent_shape(intent):
-    c.fields(intent, FIELDS, family='rpc')
+    c.fields(intent, FIELDS, ('signer',), family='rpc')
+    if 'signer' in intent:
+        fleet.signer_marker(intent['signer'])
     if intent['protocol'] != fleet.PROTOCOL:
         c.fail('rpc.version_unsupported', 'The device requires mask.rpc.v1.', 4)
     for key in ('id', 'device', 'controller'):
@@ -124,7 +126,7 @@ def request(controller, device, policy, action, payload, *, revision, generation
                               device=device['id'], controller=controller['id'], epoch=policy['epoch'],
                               sequence=policy['minimum_sequence'] if sequence is None else sequence,
                               expires=int(time.time()) + 120 if expires is None else expires, revision=revision,
-                              generation=generation, action=action, payload=payload))
+                              generation=generation, action=action, payload=payload, **fleet.signing_marker(controller)))
     return dict(intent=intent, signature=fleet.sign(intent, controller, fleet.INTENT))
 
 
@@ -513,7 +515,7 @@ def reply(home, packet):
     try:
         policy = fleet.current_authority(home)
         current(intent, device, policy)
-        fleet.verify(intent, packet['signature'], policy['controller'], fleet.INTENT)
+        fleet.verify(intent, packet['signature'], fleet.device_signer(policy, intent.get('signer')), fleet.INTENT)
         if fleet.current_authority(home) != policy:
             c.fail('fleet.authority_changed', 'Fleet authority changed while verifying the request.', 4)
         result['data'] = perform(home, intent, device, policy)

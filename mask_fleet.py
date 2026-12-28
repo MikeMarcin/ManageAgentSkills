@@ -65,7 +65,8 @@ def key_facts(value):
 
 def identity(value, role, *, local=False):
     fields = PUBLIC_FIELDS + (('platform', 'architecture', 'protocols') if role == 'device' else ())
-    c.fields(value, fields + (('signing_key',) if local else ()), family='fleet')
+    c.fields(value, fields + (('signing_key',) if local else ()),
+             ('signer_key',) if local and role == 'controller' else (), family='fleet')
     identifier(value['id'])
     token(value['name'])
     if value['kind'] != role or value['fingerprint'] != key_facts(value['key']):
@@ -76,11 +77,44 @@ def identity(value, role, *, local=False):
         invalid('Fleet device platform, architecture or protocol is unsupported.')
     if local and (not isinstance(value['signing_key'], str) or not Path(value['signing_key']).is_absolute()):
         invalid('Expected an absolute local signing key path.')
+    if 'signer_key' in value:
+        key_facts(value['signer_key'])
+        if value['signer_key'] == value['key']:
+            invalid('The auxiliary signing key must differ from the primary controller key.')
     return value
 
 
 def public(value):
-    return {key: entry for key, entry in value.items() if key != 'signing_key'}
+    return {key: entry for key, entry in value.items() if key not in ('signing_key', 'signer_key')}
+
+
+def read_public_key(filename):
+    try:
+        words = record_bytes(Path(filename).expanduser().absolute(), limit=4096).decode('utf-8').strip()
+    except UnicodeError:
+        invalid('Expected an OpenSSH public key file.')
+    if len(words.splitlines()) != 1:
+        invalid('Expected one OpenSSH public key line.')
+    key = ' '.join(words.split()[:2])
+    key_facts(key)
+    return key
+
+
+def signer_marker(value):
+    if not isinstance(value, str) or not re.fullmatch(r'SHA256:[A-Za-z0-9+/]{43}', value):
+        invalid('Expected an auxiliary signing fingerprint.')
+
+
+def signing_marker(signer):
+    return {'signer': key_facts(signer['signer_key'])} if 'signer_key' in signer else {}
+
+
+def verification_key(primary, marker, auxiliary=None):
+    if marker is None:
+        return primary
+    if auxiliary is None or marker != key_facts(auxiliary):
+        c.fail('fleet.signer_denied', 'The request uses an auxiliary signer without matching local trust.', 4)
+    return dict(primary, key=auxiliary)
 
 
 def signed_bytes(value):
@@ -167,7 +201,7 @@ def private_key(pathname):
 
 def sign(value, signer, namespace):
     pathname = Path(signer['signing_key'])
-    if private_key(pathname) != signer['key']:
+    if private_key(pathname) != signer.get('signer_key', signer['key']):
         c.fail('fleet.signing_identity_changed', 'The local private key no longer matches the enrolled identity.', 4)
     with tempfile.TemporaryDirectory(prefix='mask-sign-') as directory:
         payload = Path(directory).resolve() / 'payload'
@@ -222,7 +256,7 @@ def init(args, output, home, role):
         if proposed != old:
             c.fail('fleet.identity_exists', 'This fleet role already has a different local identity.', 4)
     other = get_identity(home, 'device' if role == 'controller' else 'controller', missing=True)
-    if other and key == other['key']:
+    if other and key in (other['key'], other.get('signer_key')):
         invalid('Controller and device must have distinct signing keys.')
     probe = {'id': proposed['id'], 'kind': role, 'probe': PROTOCOL}
     namespace = INTENT if role == 'controller' else RECEIPT
@@ -232,10 +266,30 @@ def init(args, output, home, role):
     if not output['dry_run'] and old is None:
         with c.writer_lock(home):
             other = get_identity(home, 'device' if role == 'controller' else 'controller', missing=True)
-            if other and key == other['key']:
+            if other and key in (other['key'], other.get('signer_key')):
                 invalid('Controller and device must have distinct signing keys.')
             output['changed'] = put(path(home, role), proposed, None)
         output['transaction'] = 'committed'
+
+
+def join_controller(args, output, home):
+    primary = identity(data(Path(args.primary).expanduser().absolute()), 'controller')
+    key_path = Path(args.signing_key).expanduser().absolute()
+    key = private_key(key_path)
+    candidate = identity(dict(primary, signer_key=key, signing_key=str(key_path)), 'controller', local=True)
+    probe = dict(id=primary['id'], kind='controller', probe=PROTOCOL, **signing_marker(candidate))
+    verify(probe, sign(probe, candidate, INTENT), verification_key(primary, probe['signer'], key), INTENT)
+    with (nullcontext() if output['dry_run'] else c.writer_lock(home)):
+        old = get_identity(home, 'controller', missing=True)
+        if old is not None and old != candidate:
+            c.fail('fleet.identity_exists', 'This home already has a different controller identity.', 4)
+        device = get_identity(home, 'device', missing=True)
+        if device and device['key'] in (primary['key'], key):
+            invalid('Controller and device must have distinct signing keys.')
+        output['data'].update(identity=primary, **signing_marker(candidate))
+        review(output, args, candidate, old)
+        if not output['dry_run'] and put(path(home, 'controller'), candidate, old):
+            output.update(changed=True, transaction='committed')
 
 
 def tap_repository(value):
@@ -299,7 +353,7 @@ def effective_scope(policy, alias, catalog):
 def authority(value, *, local=False):
     options = ('program_origin', 'tap_management')
     c.fields(value, ('schema_version', 'controller', 'epoch', 'minimum_sequence', 'actions', 'scopes'),
-             (*options, 'revoked') if local else options, 'fleet')
+             (*options, 'revoked', 'auxiliary_signer') if local else options, 'fleet')
     identity(value['controller'], 'controller')
     number(value['epoch'], minimum=1)
     number(value['minimum_sequence'], minimum=1)
@@ -349,6 +403,12 @@ def authority(value, *, local=False):
                 invalid('Artifact forwarding permission must be boolean.')
     if 'revoked' in value and value['revoked'] is not True:
         invalid('Invalid controller revocation.')
+    if 'auxiliary_signer' in value:
+        auxiliary = value['auxiliary_signer']
+        c.fields(auxiliary, ('key', 'revoked'), family='fleet', versions=())
+        key_facts(auxiliary['key'])
+        if auxiliary['key'] == value['controller']['key'] or type(auxiliary['revoked']) is not bool:
+            invalid('Invalid device auxiliary signer.')
     return value
 
 
@@ -368,8 +428,43 @@ def current_authority(home, *, missing=False):
 
 
 def public_authority(value):
-    return dict(value, scopes={alias: {key: scope[key] for key in ('scope', 'sources', 'rollout', 'upgrade', 'commit') if key in scope}
-                               for alias, scope in value['scopes'].items()})
+    return dict({key: item for key, item in value.items() if key != 'auxiliary_signer'},
+                scopes={alias: {key: scope[key] for key in ('scope', 'sources', 'rollout', 'upgrade', 'commit') if key in scope}
+                        for alias, scope in value['scopes'].items()})
+
+
+def device_signer(policy, marker):
+    auxiliary = policy.get('auxiliary_signer', {})
+    return verification_key(policy['controller'], marker, None if auxiliary.get('revoked') else auxiliary.get('key'))
+
+
+def device_trust(args, output, home):
+    revoke = args.command.endswith('revoke-signer')
+    key = None if revoke else read_public_key(args.signer_key)
+    with (nullcontext() if output['dry_run'] else c.writer_lock(home)):
+        before = current_authority(home)
+        old = before.get('auxiliary_signer')
+        if revoke:
+            if not old:
+                c.fail('fleet.signer_denied', 'This device has no auxiliary signer to revoke.', 4)
+            entry = dict(old, revoked=True)
+        else:
+            if before.get('revoked'):
+                c.fail('fleet.controller_revoked', 'The local controller authority is revoked.', 4)
+            if key in (before['controller']['key'], get_identity(home, 'device')['key']):
+                invalid('The auxiliary, primary and device signing keys must be distinct.')
+            entry = dict(key=key, revoked=False)
+            if old and old != entry:
+                c.fail('fleet.signer_exists', 'A different or revoked auxiliary signer occupies the local grant.', 4)
+        candidate = local_authority(dict(before, auxiliary_signer=entry))
+        output['data'].update(authority=public_authority(candidate), auxiliary_signer=signer_view(entry))
+        review(output, args, candidate, before)
+        if not output['dry_run'] and put(path(home, 'authority'), candidate, before):
+            output.update(changed=True, transaction='committed')
+
+
+def signer_view(entry):
+    return dict(entry, fingerprint=key_facts(entry['key']))
 
 
 def registered_scope(scope, state):
@@ -426,8 +521,8 @@ def review(output, args, candidate, previous):
 def authorize(args, output, home):
     proposed = None if args.command.endswith('revoke-controller') else authority(
         data(Path(args.policy).expanduser().absolute()), local=True)
-    if proposed and proposed.get('revoked'):
-        invalid('Use fleet device revoke-controller to withdraw local authority.')
+    if proposed and ('revoked' in proposed or 'auxiliary_signer' in proposed):
+        invalid('Manage controller revocation and auxiliary trust with the dedicated device commands.')
     with (c.writer_lock(home) if not output['dry_run'] else nullcontext()):
         before = current_authority(home, missing=True)
         if proposed is None:
@@ -436,9 +531,13 @@ def authorize(args, output, home):
             candidate = dict(before, revoked=True)
         else:
             candidate = bind_authority(home, proposed)
+            if before and before['controller'] == candidate['controller'] and 'auxiliary_signer' in before:
+                candidate['auxiliary_signer'] = before['auxiliary_signer']
             if before is not None and candidate != before and candidate['epoch'] <= before['epoch']:
                 c.fail('fleet.epoch_stale', 'Changing controller authority requires a strictly newer epoch.', 4)
         output['data']['authority'] = public_authority(candidate)
+        if 'auxiliary_signer' in candidate:
+            output['data']['auxiliary_signer'] = signer_view(candidate['auxiliary_signer'])
         review(output, args, candidate, before)
         if not output['dry_run']:
             output['changed'] = put(path(home, 'authority'), candidate, before)
@@ -446,11 +545,14 @@ def authorize(args, output, home):
                 output['transaction'] = 'committed'
 
 
-def descriptor(home):
+def descriptor(home, *, include_signer=False):
     policy = current_authority(home)
     if policy.get('revoked'):
         c.fail('fleet.controller_revoked', 'The local controller authority is revoked.', 4)
-    return dict(device=public(get_identity(home, 'device')), authority=public_authority(policy))
+    result = dict(device=public(get_identity(home, 'device')), authority=public_authority(policy))
+    if include_signer and (entry := policy.get('auxiliary_signer')):
+        result['auxiliary_signer'] = signer_view(entry)
+    return result
 
 
 def dispatch(args, output, home):
@@ -461,6 +563,9 @@ def dispatch(args, output, home):
     if command == 'fleet.control.configure':
         import mask_control
         return mask_control.configure(args, output, home)
+    if command in ('fleet.control.trust-signer', 'fleet.control.revoke-signer', 'fleet.control.show'):
+        import mask_control
+        return mask_control.signer_command(args, output, home)
     if command.startswith('fleet.runner.') or command == 'fleet.sync' and getattr(args, 'local', False):
         import mask_runner
         return mask_runner.dispatch(args, output, home)
@@ -472,12 +577,17 @@ def dispatch(args, output, home):
         return mask_rollout.dispatch(args, output, home)
     if command in ('fleet.device.init', 'fleet.controller.init'):
         return init(args, output, home, command.split('.')[1])
+    if command == 'fleet.controller.join':
+        return join_controller(args, output, home)
     if command in ('fleet.device.authorize', 'fleet.device.revoke-controller'):
         return authorize(args, output, home)
+    if command in ('fleet.device.trust-signer', 'fleet.device.revoke-signer'):
+        return device_trust(args, output, home)
     if command == 'fleet.device.descriptor':
-        output['data'] = descriptor(home)
+        output['data'] = descriptor(home, include_signer=True)
     elif command == 'fleet.controller.show':
-        output['data'] = dict(identity=public(get_identity(home, 'controller')))
+        signer = get_identity(home, 'controller')
+        output['data'] = dict(identity=public(signer), **signing_marker(signer))
     else:
         import mask_transport
         return mask_transport.dispatch(args, output, home)

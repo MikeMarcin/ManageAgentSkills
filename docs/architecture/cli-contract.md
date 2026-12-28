@@ -376,6 +376,10 @@ direct SSH endpoint and server ED25519 key and checks the signed device identity
 and policy. `fleet device enroll --dry-run` performs a signed observational
 probe before showing the plan hash. Fleet probes report each named device
 separately. An incomplete probe exits 4 and retains the individual outcomes.
+An enrollment with `--local` freezes the signed device and authority in the
+active MASK home. The same-home exchange invokes the current MASK program's
+stdio RPC through the current Python interpreter, with the usual framing,
+time and output bounds. It accepts no caller-specified launcher or device path.
 
 `mask rpc --stdio` runs one `mask.rpc.v1` request over a binary input/output
 stream. The wire format is a four-byte unsigned big-endian length followed by
@@ -390,6 +394,11 @@ ID), `device`, `controller`, `epoch`, `sequence`, `expires` (Unix seconds),
 `action`, and `payload`. MASK signs compact sorted-key UTF-8 JSON with no
 trailing newline. IDs and digests use their full canonical forms. New delivery
 requires a live expiry of at most five minutes.
+An auxiliary controller signs an additional `signer` field containing its
+OpenSSH SHA-256 key fingerprint. The `controller` field continues to name the
+exact locally enrolled primary identity. The device checks the marked key
+against its locally reviewed auxiliary grant. An intent without a marker is
+verified with the primary key. Revocation and scope checks precede effects.
 
 | Action | Payload |
 |---|---|
@@ -460,6 +469,13 @@ portable desired profiles, authorization expiry and optional source publication.
 Desired revisions use `mask-desired@mask.invalid`. Compare-and-swap publication
 checks the expected parent. Existing OpenSSH signing and Git transports are
 separate. Device pull validates the history and locally observed sequence floor.
+Under shared signing trust, the signed `signer` field selects the locally
+approved auxiliary key for its reviewed history range. Admission and revocation
+pin exact intent digests in the linear history. Primary signatures remain
+valid outside that range. Shared targets carry the exact device identity and
+an `authority` digest rather than a controller-local transport binding.
+Devices and controllers compare it to their authorized device policy. Earlier
+targets retain their original binding check.
 
 The result includes `data.operation_id`, `data.desired_revision`,
 `data.device_results`, `data.complete` and `data.installed_everywhere`. A verified

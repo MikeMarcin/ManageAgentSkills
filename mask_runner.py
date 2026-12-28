@@ -42,6 +42,8 @@ def apply_latest(home, device, policy, settings, history, entry, target):
     try:
         if target.get('identity') != fleet.public(device) or target['device_epoch'] != policy['epoch']:
             c.fail('fleet.authority_changed', 'Desired target does not match the current device identity or grant.', 4)
+        if 'authority' in target and target['authority'] != c.digest(fleet.public_authority(policy)):
+            c.fail('fleet.authority_changed', 'Desired target does not match the frozen device authority.', 4)
         before = fleet.data(pathname, missing=True)
         if before:
             verified = rollout.proof_result(before, entry, target)
@@ -54,6 +56,7 @@ def apply_latest(home, device, policy, settings, history, entry, target):
             observed = rpc.perform(home, query, device, policy)
             if observed['status'] == 'applied_verified':
                 return finish(home, device, settings, entry, target, pathname, before, attempt, observed, proof_intent=query)
+        fleet.device_signer(policy, entry.get('signer'))
         if entry['expires'] <= int(time.time()):
             c.fail('fleet.intent_expired', 'The approved revision expired before new local application.', 4)
         if policy != fleet.current_authority(home):
@@ -95,7 +98,7 @@ def finish(home, device, settings, entry, target, pathname, record, intent, appl
 
 def converge(home, output):
     device, policy, settings = prerequisites(home)
-    with c.writer_lock(home, name='fleet-pull.lock'):
+    with c.writer_lock(home, name='fleet-pull.lock'), c.writer_lock(home, name=control.SIGNER_LOCK):
         with control.snapshot(home, settings, policy['controller']) as history:
             control.remember(home, history)
             pairs = [(event, target) for event, target in history.effective().values()

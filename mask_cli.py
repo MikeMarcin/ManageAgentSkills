@@ -28,8 +28,12 @@ COMMANDS = {
     'update.report': (False, False, SCOPES + [('skill', 'repeat'), ('allow-ref-rebind', 'flag'), ('independent', 'flag'), ('limit', 'int'), ('offset', 'int'), ('output', 'value')]),
     'rpc': (False, True, [('stdio', 'flag')]),
     'fleet.controller.init': (True, False, [('name', 'pos'), ('signing-key', 'required')]),
+    'fleet.controller.join': (True, False, [('primary', 'required'), ('signing-key', 'required')]),
     'fleet.controller.show': (False, False, []),
     'fleet.control.configure': (True, False, [('repository', 'pos'), ('epoch', 'int'), ('import-mode', 'value'), ('receipts', 'value')]),
+    'fleet.control.show': (False, True, [('history', 'flag')]),
+    'fleet.control.trust-signer': (True, True, [('signer-key', 'required'), ('after', 'required')]),
+    'fleet.control.revoke-signer': (True, True, [('through', 'required')]),
     'fleet.install': (True, True, [('input', 'pos'), ('mode', 'value'), ('into', 'value'),
                                    ('ref', 'value'), ('path', 'value')] + FLEET_TARGET),
     'fleet.update': (True, True, [('input', 'optional')] + FLEET_TARGET),
@@ -47,7 +51,8 @@ COMMANDS = {
     'fleet.runner.disable': (True, False, []),
     'fleet.runner.status': (False, False, []),
     'fleet.runner.tick': (True, True, []),
-    'fleet.device.enroll': (True, True, [('name', 'pos'), ('ssh-config-alias', 'required'), ('ssh-config', 'value'), ('binding', 'required')]),
+    'fleet.device.enroll': (True, True, [('name', 'pos'), ('local', 'flag'), ('ssh-config-alias', 'value'),
+                                       ('ssh-config', 'value'), ('binding', 'value')]),
     'fleet.device.show': (False, False, [('name', 'pos')]),
     'fleet.device.list': (False, False, []),
     'fleet.device.revoke': (True, False, [('name', 'pos')]),
@@ -56,6 +61,8 @@ COMMANDS = {
     'fleet.device.init': (True, False, [('name', 'pos'), ('signing-key', 'required')]),
     'fleet.device.authorize': (True, False, [('policy', 'required')]),
     'fleet.device.revoke-controller': (True, False, []),
+    'fleet.device.trust-signer': (True, False, [('signer-key', 'required')]),
+    'fleet.device.revoke-signer': (True, False, []),
     'fleet.device.descriptor': (False, False, []),
     'report': (False, False, [('operation', 'pos'), ('format', 'value'), ('output', 'value'), ('limit', 'int'), ('offset', 'int')]),
     'diff': (False, False, [('id', 'pos'), ('from', 'required'), ('to', 'required'), ('patch', 'flag')]),
@@ -94,6 +101,7 @@ KEEP = ('config.show', 'config.set', 'inventory', 'skill.where-used', 'skill.val
 HELP = {
     'rpc': ('Read one bounded signed MASK RPC request on stdin and respond on stdout.', 'mask rpc --stdio'),
     'fleet.controller.init': ('Bind a stable controller identity to an existing local OpenSSH signing key.', None),
+    'fleet.controller.join': ('Review joining the exact existing controller identity with an independent local key.', None),
     'fleet.controller.show': ('Show the public local controller signing identity.', None),
     'fleet.control.configure': ('Review the private Git repository and epoch for signed fleet desired state.', 'mask fleet control configure REPOSITORY --dry-run --json'),
     'fleet.install': ('Install one exact skill contribution. Defaults to authorized personal scopes on enrolled devices.', 'mask fleet install SKILL --dry-run'),
@@ -111,7 +119,12 @@ HELP = {
     'fleet.runner.disable': ('Review removal of the exact owned scheduler entry.', 'mask fleet runner disable --dry-run'),
     'fleet.runner.status': ('Inspect the owned local schedule and next polling time.', None),
     'fleet.runner.tick': ('Run one scheduled convergence check when the reviewed runner is enabled.', None),
-    'fleet.device.enroll': ('Review and authenticate an explicit device binding over pinned SSH.', 'mask fleet device enroll laptop --ssh-config-alias laptop --binding FILE --dry-run'),
+    'fleet.device.enroll': ('Review a signed device binding over pinned SSH or within the current MASK home.', 'mask fleet device enroll laptop --ssh-config-alias laptop --binding FILE --dry-run\nmask fleet device enroll this-mac --local --dry-run'),
+    'fleet.device.trust-signer': ('Review an auxiliary signing key for the existing device grant.', None),
+    'fleet.device.revoke-signer': ('Revoke this device’s auxiliary signing key.', None),
+    'fleet.control.show': ('Show the local desired repository and reviewed history signer.', None),
+    'fleet.control.trust-signer': ('Review an auxiliary signing key for an exact desired history prefix.', None),
+    'fleet.control.revoke-signer': ('Freeze auxiliary history admission at a reviewed operation.', None),
     'fleet.device.show': ('Show one enrolled device or revocation.', None),
     'fleet.device.list': ('List enrolled devices and revocations without connecting.', None),
     'fleet.device.revoke': ('Revoke the named controller-side binding.', None),
@@ -166,7 +179,9 @@ def definitions(engine):
 
 
 def guarded(command, engine):
-    if command in ('fleet.control.configure', 'fleet.install', 'fleet.update', 'fleet.upgrade', 'fleet.remove',
+    if command in ('fleet.control.configure', 'fleet.control.trust-signer', 'fleet.control.revoke-signer',
+                   'fleet.controller.join', 'fleet.device.trust-signer', 'fleet.device.revoke-signer',
+                   'fleet.install', 'fleet.update', 'fleet.upgrade', 'fleet.remove',
                    'fleet.tap', 'fleet.untap',
                    'fleet.operation.cancel', 'fleet.operation.rollback',
                    'fleet.runner.enable', 'fleet.runner.disable'):
@@ -212,7 +227,13 @@ def parser(engine, common, parser_type, add_argument, help_entries):
                 'scope': 'Use user for personal skills, or select a mapped project alias',
                 'input': 'Skill name or GitHub skill URL' if command == 'fleet.install' else 'Fleet-selected skill as SOURCE/ID',
                 'into': 'Approved curated tap for copy mode',
+                'after': 'Pin a primary operation ID, head, empty, or the primary controller’s observed anchor',
+                'through': 'Pin the last trusted operation ID, empty, or the admission anchor',
             }
+            if command == 'fleet.device.enroll':
+                fleet_help['local'] = 'Enroll the device identity in this MASK state directory'
+            if command == 'fleet.control.show':
+                fleet_help['history'] = 'Fetch and authenticate the configured desired Git history'
             if command == 'fleet.operation.wait':
                 fleet_help['timeout'] = 'Maximum time to poll for receipts in seconds, from 1 to 180'
             for action in leaf._actions:
@@ -258,6 +279,10 @@ def normalize(argv):
 
 
 def validate(args):
+    if args.command == 'fleet.device.enroll':
+        options = [hasattr(args, name) for name in ('ssh_config_alias', 'binding', 'ssh_config')]
+        if (any(options) if getattr(args, 'local', False) else not all(options[:2])):
+            c.fail('invocation.invalid', 'Use --local, or use --ssh-config-alias and --binding for SSH.', 2)
     if args.command == 'rpc' and (not getattr(args, 'stdio', False) or getattr(args, 'json', False)):
         c.fail('invocation.invalid', 'Use mask rpc --stdio with binary framed input and output.', 2)
     if args.command == 'upgrade' and getattr(args, 'commit', False) and getattr(args, 'user', False):

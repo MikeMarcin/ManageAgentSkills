@@ -1,4 +1,4 @@
-# Roll out skills from one controller
+# Roll out skills across the fleet
 
 Use [fleet enrollment](fleet-enrollment.md) to authorize each device and scope.
 Each device needs a compatible MASK program, a registered local scope with a
@@ -20,6 +20,55 @@ The controller publishes a signed, linear history to `refs/heads/mask-fleet`.
 Plans bind the control head, exact skill resolution, scope and enrolled device
 identities. A competing publication or changed tap resolution requires a fresh
 preview. Devices added after approval are excluded from that operation.
+
+## Share the signed control history
+
+After [joining the original controller identity](fleet-enrollment.md#share-the-controller-with-a-second-machine),
+configure the same repository and control epoch on both controllers. Each
+controller uses its existing Git access and its own local approval records.
+On the original controller, `mask fleet control show --history --json`
+authenticates and reports the current head. Use its operation ID to pin the
+primary history already in the repository.
+
+```sh
+# Repeat on both controllers before the second controller publishes.
+mask fleet control trust-signer --signer-key second.pub --after PRIMARY_OPERATION_ID --dry-run --json
+mask fleet control trust-signer --signer-key second.pub --after PRIMARY_OPERATION_ID --approve-plan HASH
+```
+
+Use `--after empty` for an empty repository or `--after head` to select
+the current authenticated primary head. Compare the previewed signer
+fingerprint, admission sequence and digest across controllers. A reader
+joining an already mixed history uses the last primary operation before the
+first auxiliary signature. A pull runner also needs reviewed history trust
+to read mixed signatures and device signer trust to apply auxiliary revisions.
+
+If the original controller temporarily lacks Git access, use `--after observed`
+there to review its already-recorded authenticated head. This requires the
+original local signing key and a nonempty local observation for that same
+channel. Compare its sequence and digest with the other controller's online
+preview before approving. The original controller validates the full chain
+and the pinned prefix when it next fetches the repository.
+
+New shared-history rollouts freeze each device's name, signing identity and
+authority independently of its SSH endpoint. Either controller can deliver
+those revisions to its locally enrolled binding. Earlier revisions retain
+their original binding checks. If an alternate endpoint blocks delivery of an
+earlier revision, start a fresh reviewed rollout. Existing signed history
+stays readable and available for observation. A controller without a local
+delivery record or shared runner receipt may report an earlier operation as
+incomplete until it obtains signed evidence.
+
+To revoke history trust, pick the last independently verified operation that
+may include auxiliary signatures. On each reader, preview and approve
+`mask fleet control revoke-signer --through OPERATION_ID`. `--through admission`
+withdraws acceptance of every auxiliary signature and can be reviewed without
+reaching the repository. The stored cutoff pins the exact signed prefix, and
+later auxiliary revisions fail verification. Previously accepted revisions
+within that prefix stay readable. Review device-side revocation separately to
+stop new signed RPC requests on each device. Git write access is managed by
+the repository host. A writer that still has repository access can publish a
+revision that readers will reject.
 
 ## Manage taps centrally
 
@@ -49,7 +98,8 @@ controller before resolving skills.
 
 Removal requires a fleet-owned, unused tap. A local declaration, lock,
 profile or static grant that references the tap blocks removal. A subset
-removal retains the controller tap for other devices. A removal across the
+removal retains a separate controller tap for other devices. A same-home
+device shares the controller's catalog. A removal across the
 active fleet removes an unused fleet-owned controller tap after every selected
 device verifies removal. Local controller taps and cached Git data stay in place.
 

@@ -267,9 +267,9 @@ def perform(home, intent, device, policy):
             return upgrade_action(home, intent, policy)
 
 
-def exchange(peer, signer, action, payload, revision, timeout):
+def exchange(peer, signer, action, payload, revision, timeout, *, home=None):
     packet = rpc.request(signer, peer['device'], peer['authority'], action, payload, revision=revision)
-    proof = transport.exchange(peer, packet, timeout=timeout, signed=True)
+    proof = transport.exchange_bound(home, peer, packet, timeout=timeout, signed=True)
     return proof['response'], proof
 
 
@@ -293,12 +293,12 @@ def target(peer, scope=None):
     return dict(name=peer['name'], device=peer['device']['id'], binding=rollout.binding_digest(peer), scope=scope)
 
 
-def inspect_target(peer, signer, action, payload, timeout, target, *, capability='maintenance'):
+def inspect_target(peer, signer, action, payload, timeout, target, *, capability='maintenance', home=None):
     try:
-        caps = transport.probe(peer, signer, timeout=timeout)
+        caps = transport.probe_bound(home, peer, signer, timeout=timeout)
         if caps.get(capability) != 1:
             return dict(target, **failure_row('fleet.' + capability + '_incompatible'))
-        result, _ = exchange(peer, signer, action, payload, c.digest(payload), timeout)
+        result, _ = exchange(peer, signer, action, payload, c.digest(payload), timeout, home=home)
         if result['status'] == 'refused':
             return dict(target, **failure_row(result['error']['code']))
         return dict(target, status='observed', observation=result['data'])
@@ -308,7 +308,7 @@ def inspect_target(peer, signer, action, payload, timeout, target, *, capability
         return dict(target, **failure_row('fleet.probe_io_failed'))
 
 
-def program_plan(peers, signer, timeout):
+def program_plan(peers, signer, timeout, *, home=None):
     root = program_root()
     identity, endpoint = origin(root, timeout)
     git.checkout_preconditions(root, 'origin', 'main', 'ManageAgentSkills', timeout, clean=False)
@@ -318,7 +318,7 @@ def program_plan(peers, signer, timeout):
         row = target(peer)
         if peer['authority'].get('program_origin') != identity or not set(PROGRAM) <= set(peer['authority']['actions']):
             return dict(row, **failure_row('fleet.program_denied'))
-        row = inspect_target(peer, signer, PROGRAM[0], payload, timeout, row)
+        row = inspect_target(peer, signer, PROGRAM[0], payload, timeout, row, home=home)
         if row['status'] == 'observed':
             row.update(status='planned', request=dict(payload, observed=row['observation']['observation']))
         return row
@@ -345,7 +345,7 @@ def send_update(home, signer, digest, row, action, timeout, *, verify_receipt=No
             verify_receipt(proof['response']['data'], row)
         return dict(row, status='applied_verified', receipt=proof['response']['data'])
     try:
-        response, proof = exchange(peer, signer, action, payload, digest, timeout)
+        response, proof = exchange(peer, signer, action, payload, digest, timeout, home=home)
         if response['status'] == 'refused':
             return dict(row, **failure_row(response['error']['code'], dispatch=True))
         receipt = response['data']
@@ -376,8 +376,11 @@ def dispatch(args, output, home):
             c.fail('plan.stale', 'This maintenance authorization expired. Review a new preview.', 4)
     else:
         peers = rollout.choose_devices(args, home, default_all=True)
-        builder = program_plan if kind == 'program' else lambda peers, signer, timeout: upgrade_plan(home, args, peers, signer, timeout)
-        plan = dict(builder(peers, signer, timeout), selection=selection(args))
+        if kind == 'program':
+            plan = program_plan(peers, signer, timeout, home=home)
+        else:
+            plan = upgrade_plan(home, args, peers, signer, timeout)
+        plan.update(selection=selection(args))
     digest = c.digest(plan)
     output['data'].update(plan_hash=digest, kind=kind, plan=plan, host_load='not_verified')
     if kind == 'program':
@@ -826,7 +829,7 @@ def upgrade_plan(home, args, peers, signer, timeout):
             return dict(row, **failure_row('fleet.upgrade_denied'))
         if getattr(args, 'project_alias', None) and grant['scope'] != 'project':
             return dict(row, **failure_row('fleet.scope_unmapped'))
-        return inspect_target(peer, signer, UPGRADE[0], dict(scope=alias), timeout, row)
+        return inspect_target(peer, signer, UPGRADE[0], dict(scope=alias), timeout, row, home=home)
 
     with ThreadPoolExecutor(max_workers=min(8, len(jobs))) as executor:
         rows = list(executor.map(inspect, jobs))
@@ -940,7 +943,7 @@ def upgrade_plan(home, args, peers, signer, timeout):
         payload = {name: row['request'][name] for name in ('scope', 'observed', 'candidate', 'profile')
                    if name in row['request']}
         exact = inspect_target(by_peer[row['name']], signer, UPGRADE[0], payload, timeout,
-                               target(by_peer[row['name']], row['scope']), capability='upgrade_setup')
+                               target(by_peer[row['name']], row['scope']), capability='upgrade_setup', home=home)
         if exact['status'] != 'observed':
             row.update(status=exact['status'], reason=exact['reason'])
             row.pop('request')
@@ -1001,9 +1004,12 @@ def contribution_plan(history, rows, peers, signer, candidate_for):
             candidate = candidate_for(profile)
             if candidate['lock'] == profile['lock']:
                 continue
-            proposed = dict(target, name=peer['name'], identity=peer['device'], binding=row['binding'],
+            proposed = dict(target, name=peer['name'], identity=peer['device'],
                             device_epoch=peer['authority']['epoch'],
                             profile=control.desired_profile(candidate['declaration'], candidate['lock']))
+            for key in ('binding', 'authority'):
+                proposed.pop(key, None)
+            proposed.update(rollout.target_binding(peer, portable=history.trust is not None))
             rollout.validate_sources(proposed, peer, False, row.get('observation', {}).get('tap_sources', {}))
             if 'blocked' in proposed:
                 raise c.MaskError(proposed['blocked'], 'Fleet profile upgrade is outside its current scope grant.', 4)

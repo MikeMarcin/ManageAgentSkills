@@ -42,7 +42,11 @@ def binding_digest(peer):
     return c.digest(transport.view(peer))
 
 
-def frozen_target(peer, args, signer):
+def target_binding(peer, *, portable):
+    return dict(authority=c.digest(peer['authority'])) if portable else dict(binding=binding_digest(peer))
+
+
+def frozen_target(peer, args, signer, *, portable=False):
     alias = getattr(args, 'project_alias', None)
     scope_type = getattr(args, 'scope', None)
     if not (scope_type == 'user' and alias is None or scope_type in (None, 'project') and alias):
@@ -55,7 +59,8 @@ def frozen_target(peer, args, signer):
         users = [name for name, scope in granted.items() if scope['scope'] == 'user' and scope.get('rollout')]
         alias = 'user' if 'user' in users or len(users) != 1 else users[0]
     target = dict(name=peer['name'], device=peer['device']['id'], device_epoch=peer['authority']['epoch'],
-                  scope=alias, scope_type=scope_type, profile=None, identity=peer['device'], binding=binding_digest(peer))
+                  scope=alias, scope_type=scope_type, profile=None, identity=peer['device'],
+                  **target_binding(peer, portable=portable))
     scope = granted.get(alias)
     if fleet.public(signer) != peer['authority']['controller']:
         target['blocked'] = 'fleet.controller_changed'
@@ -176,7 +181,7 @@ def validate_sources(target, peer, allow_forward, catalog=None):
             return
 
 
-def validate_rollout_sources(target, peer, signer, allow_forward, timeout):
+def validate_rollout_sources(home, target, peer, signer, allow_forward, timeout):
     validate_sources(target, peer, allow_forward)
     policy = peer['authority']
     if (target.get('blocked') != 'fleet.source_denied' or
@@ -187,7 +192,7 @@ def validate_rollout_sources(target, peer, signer, allow_forward, timeout):
                for row in target['profile']['lock']['packages']):
         return
     from mask_fleet_taps import inspect
-    row = inspect(peer, signer, None, timeout)
+    row = inspect(peer, signer, None, timeout, home=home)
     if row['status'] != 'observed':
         target['blocked'] = row['reason']
         return
@@ -197,8 +202,12 @@ def validate_rollout_sources(target, peer, signer, allow_forward, timeout):
 
 def peer_for(home, target, signer):
     peer = transport.peer_at(home, target['name'])
+    portable = 'authority' in target
+    frozen = target_binding(peer, portable=portable)
     if (peer['device']['id'] != target['device'] or peer['authority']['epoch'] != target['device_epoch']
-            or peer['authority']['controller'] != fleet.public(signer) or binding_digest(peer) != target.get('binding')):
+            or peer['authority']['controller'] != fleet.public(signer)
+            or (portable and peer['device'] != target['identity'])
+            or any(target.get(key) != value for key, value in frozen.items())):
         c.fail('fleet.binding_changed', 'Enrolled identity, scope or transport changed after plan approval.', 4)
     return peer
 
@@ -271,7 +280,7 @@ def response(home, signer, target, entry, action, payload, *, timeout, generatio
             expiry = min(expiry, entry['expires'])
         packet = rpc.request(signer, peer['device'], peer['authority'], action, payload, generation=generation,
                              revision=control.intent_digest(entry), sequence=entry['sequence'], expires=expiry)
-    envelope = transport.exchange(peer, packet, timeout=timeout, signed=True)
+    envelope = transport.exchange_bound(home, peer, packet, timeout=timeout, signed=True)
     observed = envelope['response']
     if observed['status'] != 'ok':
         code = observed['error']['code']
@@ -459,11 +468,16 @@ def previous_profile(home, history, previous, key):
     original = history.operation(entry['input']['operation'])
     canceled = next(target for target in original['targets'] if control.target_key(target) == key)
     record = fleet.data(outcome_path(home, original, canceled), missing=True)
+    if history.trust and external_receipt(history, original, canceled):
+        return canceled['profile']
     if record:
         if proof_result(record, original, canceled):
             return canceled['profile']
         c.fail('fleet.canceled_delivery_unknown', 'An earlier canceled delivery may already have applied. Query its receipt before recomposing this scope.', 4,
                operation=original['operation'], device=canceled['name'])
+    if history.trust:
+        c.fail('fleet.canceled_delivery_unknown', 'A previously canceled rollout may already have applied from another controller.',
+               4, operation=original['operation'], device=canceled['name'])
     prior = control.History(history.control, history.root, history.head,
                             history.events[:original['sequence'] - 1]).effective().get(key)
     return previous_profile(home, history, prior, key)
@@ -471,11 +485,12 @@ def previous_profile(home, history, previous, key):
 
 def rollout(home, signer, history, args, output, stack):
     action = args.command.rsplit('.', 1)[-1]
+    history.check_publisher(signer, len(history.events) + 1)
     config = c.config(c.read_json(home / 'config.json'))
     peers = choose_devices(args, home, default_all=action == 'install')
     if action == 'install' and not hasattr(args, 'scope') and not hasattr(args, 'project_alias'):
         args.scope = 'user'
-    targets = [frozen_target(peer, args, signer) for peer in peers]
+    targets = [frozen_target(peer, args, signer, portable=history.trust is not None) for peer in peers]
     effective = history.effective()
     previous_profiles = {key: previous_profile(home, history, effective.get(key), key)
                          for key in map(control.target_key, targets)}
@@ -528,9 +543,12 @@ def rollout(home, signer, history, args, output, stack):
         if blocker:
             target['blocked'] = blocker
         else:
-            validate_rollout_sources(target, peer, signer, forward, timeout)
+            validate_rollout_sources(home, target, peer, signer, forward, timeout)
     proposal = dict(head=history.head, control=c.digest(history.control), action=action,
                     targets=sorted(targets, key=control.target_key), input=details, source_effect=source_effect)
+    if history.trust is not None:
+        proposal.update(local_bindings={peer['name']: binding_digest(peer) for peer in peers},
+                        signer_trust=c.digest(history.trust), **fleet.signing_marker(signer))
     if copy is not None:
         if c.config(c.read_json(home / 'config.json')) != config:
             c.fail('plan.stale', 'The approved tap configuration changed during preparation.', 4)
@@ -552,6 +570,7 @@ def rollout(home, signer, history, args, output, stack):
                                               for target in targets], complete=False, installed_everywhere=False,
                               control_publication='not_attempted')
         require_complete(output)
+    history.check_publisher(signer, len(history.events) + 1)
     if copy is not None:
         output['data']['source_publication']['status'] = 'attempted'
         phase = copy.publish(config, scratch, row, source_effect, endpoint, observed)
@@ -659,6 +678,8 @@ def operation_cancel(home, signer, history, entry, args, output):
     plan_hash = c.digest(proposal)
     output['data'].update(plan_hash=plan_hash, cancel_targets=[target['name'] for target in targets])
     output['would_change'] = bool(targets)
+    if targets:
+        history.check_publisher(signer, len(history.events) + 1)
     if not output['dry_run'] and targets:
         if getattr(args, 'approve_plan', None) != plan_hash:
             c.fail('confirmation.required', 'Preview cancel and approve its exact future-delivery withdrawal.', 4)
@@ -673,6 +694,7 @@ def operation_cancel(home, signer, history, entry, args, output):
 
 def operation_rollback(home, signer, history, original, args, output):
     timeout_option(args)
+    history.check_publisher(signer, len(history.events) + 1)
     targets = []
     details = dict(original['input'], rollback_of=original['operation'])
     for frozen in original['targets']:

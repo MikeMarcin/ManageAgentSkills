@@ -132,6 +132,70 @@ withdraw its binding. On the device, preview and approve
 `mask fleet device revoke-controller` to withdraw that controller's grant at the
 device itself. Re-enrolling a revoked identity requires a newer device grant.
 
+## Share the controller with a second machine
+
+Run compatible MASK code on both controllers and on the devices that will
+accept the new signer. Each controller keeps its own private signing key. The
+original controller identity, device grants and fleet-owned contributions
+continue to use the same controller ID.
+
+1. On the original controller, read `mask fleet controller show --json`. Save
+   just its `data.identity` object to a public JSON file and verify its name, ID
+   and key fingerprint before using it on the second controller.
+2. On the second controller, generate its own local Ed25519 signing key. Preview
+   and approve joining the original identity with that key.
+
+   ```sh
+   mask fleet controller join --primary primary.json --signing-key /absolute/local-key --dry-run --json
+   mask fleet controller join --primary primary.json --signing-key /absolute/local-key --approve-plan HASH
+   ```
+
+   `fleet controller show` lists the original identity and the second
+   controller's actual signing fingerprint. Compare that fingerprint with the
+   OpenSSH public key file before transferring the public file to devices.
+3. On each participating device, preview and approve auxiliary signer access.
+
+   ```sh
+   mask fleet device trust-signer --signer-key second.pub --dry-run --json
+   mask fleet device trust-signer --signer-key second.pub --approve-plan HASH
+   ```
+
+   The preview shows the existing primary identity and device authority. This
+   grants the second key the same actions, scopes, source limits and epoch.
+   Device opt-in is local. Review a separate `fleet device revoke-signer`
+   command on that device to withdraw second-key access while retaining the
+   original controller grant. The device records that revocation in its
+   auxiliary signer slot.
+4. On the second controller, enroll the devices with the same fleet names and
+   device identities. Use its own direct SSH config aliases, verified host
+   keys and existing login credentials. For each binding file, use the
+   device descriptor's `data.device` and `data.authority` objects. SSH bindings
+   and transport endpoints are local to each controller.
+5. For rollouts, configure the same Git control channel and
+   [review desired-history signing trust](fleet-rollouts.md#share-the-signed-control-history) on each controller.
+
+Use `fleet capability --device NAME` from both controllers to check the
+signed device identity and grants.
+
+### Enroll this controller as a local device
+
+When the device identity and its authorized policy are in the current
+`MASK_HOME`, enroll it for signed RPC without SSH.
+
+```sh
+mask fleet device enroll this-mac --local --dry-run --json
+mask fleet device enroll this-mac --local --approve-plan HASH
+mask fleet capability --device this-mac
+```
+
+The local device needs a distinct signing key, registered scopes and a
+reviewed policy like any other device. A joined controller also needs its
+device's auxiliary signer trust. `--local` selects the current MASK program and
+home and uses the same framed RPC, signing and authorization checks as SSH.
+Another controller
+can enroll that device through pinned SSH using the same fleet name when its
+existing SSH access permits.
+
 ## Effects and recovery
 
 The device runs its ordinary planner against the authorized local scope.
