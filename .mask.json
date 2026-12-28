@@ -18,14 +18,10 @@
           {
             "id": "implement-rfc",
             "source": "agentskills"
-          },
-          {
-            "id": "remote-station",
-            "source": "agentskills"
           }
         ],
-        "commit": "8c2db9c3ce2c28b559e2604814c337fa18869da1",
-        "definition_digest": "sha256:c7d8bd2001499727fa475026632901ffbf192cfefa70eaf171b026cb6e4fc0f1",
+        "commit": "aea1581863bd485f97c5d440aac046a647770857",
+        "definition_digest": "sha256:cd6535c5664a4fa2b8e3b2851a2d6308485dff956cc2ae2ad34c1257353da6e9",
         "repository": "https://github.com/MikeMarcin/AgentSkills.git"
       }
     },
@@ -67,13 +63,6 @@
     },
     {
       "id": "implement-rfc",
-      "introduced_by": [
-        "bundle:agentskills/rfc"
-      ],
-      "source": "agentskills"
-    },
-    {
-      "id": "remote-station",
       "introduced_by": [
         "bundle:agentskills/rfc"
       ],
