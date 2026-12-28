@@ -1,0 +1,10 @@
+{
+  "schema": "implement-rfc.reservation.v1",
+  "ids": [
+    "MASK-0164"
+  ],
+  "reserve_for": "shared-fleet-controller",
+  "purpose": "",
+  "created": "2026-12-28T10:06:59.322469+00:00",
+  "base": "ef3ba7e117389b19a27a9d96faeb7cad7e3560eb"
+}
