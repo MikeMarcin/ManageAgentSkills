@@ -343,6 +343,7 @@ def deliver(home, signer, history, entry, target, *, timeout=15, observe_only=Fa
     try:
         # A device lane serializes retries without holding the ordinary MASK writer lock.
         with c.writer_lock(home, name='fleet-delivery-' + suffix + '.lock'):
+            history.check_trust()
             record = fleet.data(path, missing=True)
             if record:
                 verified = proof_result(record, entry, target)
@@ -400,6 +401,7 @@ def deliver(home, signer, history, entry, target, *, timeout=15, observe_only=Fa
             if prepared['status'] != 'prepared':
                 c.fail('fleet.prepare_refused', 'The device did not return a prepared exact plan.', 4)
             payload['plan'] = prepared['result']['plan']
+            history.check_trust()
             if control.remote_head(history.root, history.control) != history.head:
                 c.fail('fleet.control_conflict', 'Desired head changed during preparation. Run fleet sync for its latest state.', 4)
             packet = rpc.request(signer, target['identity'], peer['authority'], 'apply', payload,

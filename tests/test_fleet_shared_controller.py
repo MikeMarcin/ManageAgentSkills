@@ -176,7 +176,10 @@ class SharedControllerTests(FleetRpcFixture):
             self.assertEqual(history.events[1]['signer'], trust['fingerprint'])
             self.assertIn('authority', history.events[1]['targets'][0])
 
-        self.review(self.controller_home, 'fleet', 'control', 'revoke-signer', '--through', removed['operation_id'])
+        with control.snapshot(self.controller_home, control.settings(self.controller_home), self.signer) as stale:
+            self.review(self.controller_home, 'fleet', 'control', 'revoke-signer', '--through', removed['operation_id'])
+            with self.assertRaisesRegex(core.MaskError, 'Local history trust changed'):
+                control.remember(self.controller_home, stale)
         newest = self.review(self.controller_home, 'fleet', 'install', 'fixture/alpha')['data']
         self.assertEqual(newest['sequence'], 3)
         self.assertEqual(self.run_cli(second, 'fleet', 'operation', 'show', newest['operation_id'])['data']['sequence'], 3)

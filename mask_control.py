@@ -211,7 +211,7 @@ def signer_command(args, output, home):
     fleet.review(output, args, candidate, before)
     if output['dry_run']:
         return
-    with c.writer_lock(home, name=SIGNER_LOCK), (c.writer_lock(home, name=CONTROL_LOCK) if observed else nullcontext()):
+    with c.writer_lock(home, name=SIGNER_LOCK), c.writer_lock(home, name=CONTROL_LOCK):
         if settings(home) != control or signer_trust(home, control, primary) != before:
             c.fail('plan.stale', 'Local history trust changed; preview the trust operation again.', 4)
         if observed and (fleet.get_identity(home, 'controller') != controller
@@ -318,10 +318,16 @@ class History:
     events: list
     trust: dict | None = None
     home: Path | None = None
+    primary: dict | None = None
+
+    def check_trust(self):
+        if self.home is not None and signer_trust(self.home, self.control, self.primary) != self.trust:
+            c.fail('fleet.signer_denied', 'Local history trust changed; read the configured history again.', 4)
 
     def check_publisher(self, signer, sequence):
-        if self.home is not None and signer_trust(self.home, self.control, signer) != self.trust:
-            c.fail('fleet.signer_denied', 'Local history trust changed while preparing publication.', 4)
+        self.check_trust()
+        if self.primary is not None and fleet.public(signer) != self.primary:
+            c.fail('fleet.signer_denied', 'Publication requires the primary identity of the authenticated history.', 4)
         marker = fleet.signing_marker(signer).get('signer')
         fleet.verification_key(signer, marker, trust_key(self.trust, sequence))
 
@@ -428,6 +434,7 @@ def remember(home, history):
     if not history.events:
         return
     with c.writer_lock(home, name=CONTROL_LOCK):
+        history.check_trust()
         check_fresh(home, history)
         pathname = high_water_path(home, history.control)
         before = fleet.data(pathname, missing=True)
@@ -456,7 +463,9 @@ def snapshot(home, control, signer, *, proposed_key=None):
             bound_fetch()
             if c.git(root, 'rev-parse', 'FETCH_HEAD^{commit}') != head:
                 c.fail('fleet.control_conflict', 'Control ref moved during fetch. Read the new head and retry.', 4)
-        history = History(control, root, head, read_history(root, head, control, signer, read_trust), trust, home)
+        history = History(control, root, head, read_history(root, head, control, signer, read_trust),
+                          trust, home, fleet.public(signer))
+        history.check_trust()
         check_fresh(home, history)
         yield history
 
