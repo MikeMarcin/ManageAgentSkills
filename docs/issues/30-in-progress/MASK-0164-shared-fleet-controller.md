@@ -2,7 +2,7 @@
 schema: "implement-rfc.card.v1"
 id: "MASK-0164"
 title: "Share a MASK fleet controller identity across two machines"
-status: "Ready"
+status: "In Progress"
 rfcs: []
 depends_on: []
 ---
