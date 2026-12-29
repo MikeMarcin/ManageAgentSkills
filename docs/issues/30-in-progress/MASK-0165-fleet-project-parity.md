@@ -2,7 +2,7 @@
 schema: "implement-rfc.card.v1"
 id: "MASK-0165"
 title: "Distinguish fleet package currency from published project convergence"
-status: "Ready"
+status: "In Progress"
 rfcs: ["RFC-MASK-0025"]
 depends_on: ["MASK-0151"]
 ---
