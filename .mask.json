@@ -20,7 +20,7 @@
             "source": "agentskills"
           }
         ],
-        "commit": "aea1581863bd485f97c5d440aac046a647770857",
+        "commit": "3f258dee4dba9bd85fd17bbea14bb3242b537a91",
         "definition_digest": "sha256:cd6535c5664a4fa2b8e3b2851a2d6308485dff956cc2ae2ad34c1257353da6e9",
         "repository": "https://github.com/MikeMarcin/AgentSkills.git"
       }
