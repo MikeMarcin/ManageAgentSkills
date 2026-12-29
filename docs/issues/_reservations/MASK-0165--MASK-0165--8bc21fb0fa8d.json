@@ -1,0 +1,10 @@
+{
+  "schema": "implement-rfc.reservation.v1",
+  "ids": [
+    "MASK-0165"
+  ],
+  "reserve_for": "published-fleet-parity",
+  "purpose": "",
+  "created": "2026-12-29T00:20:40.444960+00:00",
+  "base": "eaa4ff2cbb4f46e2e79409a7e2f085f892373554"
+}
