@@ -11,6 +11,7 @@ import time
 
 import mask_core as c
 import mask_fleet as fleet
+import mask_fleet_parity as parity
 import mask_git as git
 import mask_install as install
 import mask_rollout as rollout
@@ -363,6 +364,7 @@ def dispatch(args, output, home):
     kind = 'program' if args.command == 'fleet.update' else 'upgrade'
     if kind == 'program' and (hasattr(args, 'scope') or hasattr(args, 'project_alias') or getattr(args, 'forward', False)):
         c.fail('invocation.invalid', 'Program updates select devices and do not take skill scopes or artifact forwarding.', 2)
+    inventory = parity.inventory(args) if kind == 'upgrade' else None
     signer = fleet.get_identity(home, 'controller')
     timeout = rollout.timeout_option(args)
     approval = getattr(args, 'approve_plan', None)
@@ -370,7 +372,7 @@ def dispatch(args, output, home):
     saved = fleet.data(path, missing=True, limit=PLAN_LIMIT) if path else None
     if saved:
         plan = saved['plan']
-        if c.digest(plan) != approval or plan['kind'] != kind or plan['selection'] != selection(args):
+        if c.digest(plan) != approval or plan['kind'] != kind or plan['selection'] != selection(args, inventory):
             c.fail('plan.stale', 'Use the same maintenance command and target selection as the approved preview.', 4)
         if int(time.time()) >= saved['expires']:
             c.fail('plan.stale', 'This maintenance authorization expired. Review a new preview.', 4)
@@ -379,15 +381,18 @@ def dispatch(args, output, home):
         if kind == 'program':
             plan = program_plan(peers, signer, timeout, home=home)
         else:
-            plan = upgrade_plan(home, args, peers, signer, timeout)
-        plan.update(selection=selection(args))
+            plan = upgrade_plan(home, args, peers, signer, timeout, inventory)
+        plan.update(selection=selection(args, inventory))
     digest = c.digest(plan)
     output['data'].update(plan_hash=digest, kind=kind, plan=plan, host_load='not_verified')
     if kind == 'program':
         output['would_change'] = any(row['status'] == 'planned' and
                                      row['observation']['before'] != row['observation']['candidate'] for row in plan['targets'])
     else:
-        output['would_change'] = bool(plan.get('contributions')) or any(row['status'] == 'planned' for row in plan['targets'])
+        output['data']['project_check'] = plan.get('project_check', dict(converged=False, inventory='unknown'))
+        output['would_change'] = bool(plan.get('contributions')) or any(
+            row['status'] == 'planned' and (row.get('changes') or row['request']['commit'] or
+                                            row.get('task', {}).get('actions')) for row in plan['targets'])
     if output['dry_run']:
         return
     if approval != digest:
@@ -403,17 +408,27 @@ def dispatch(args, output, home):
         rows, publications = deliver_upgrade(home, signer, digest, plan, timeout)
         output['data']['control_publications'] = publications
     complete = all(row['status'] in ('applied_verified', 'not_applicable') for row in rows)
+    if kind == 'upgrade' and getattr(args, 'scope', None) != 'user':
+        # A durable receipt attests its operation only. Reinspect even on a no-op or receipt replay.
+        peers = rollout.choose_devices(args, home, default_all=True)
+        _, _, check = inspect_scopes(home, args, peers, signer, timeout, inventory, config_at(home))
+        output['data']['project_check'] = check
+        if (inventory and not check['converged']) or (not inventory and any(
+                'declaration' in group['differences'] or 'lock' in group['differences']
+                for group in check['peer_differences'])):
+            complete = False
     output['data'].update(device_results=rows, complete=complete)
     output['changed'] = bool(publications) or any(row.get('receipt', {}).get('before') != row.get('receipt', {}).get('after')
                             or row.get('receipt', {}).get('changed') or row.get('newly_observed') for row in rows)
     if output['changed']:
         output['transaction'] = 'committed'
     if not complete:
-        c.fail('fleet.incomplete', 'Some reviewed devices or scopes have no verified maintenance result.', 9)
+        c.fail('fleet.incomplete', 'Some maintenance effects or project checks remain incomplete.', 9)
 
 
-def selection(args):
-    return dict(devices=sorted(getattr(args, 'device', [])), scope=getattr(args, 'scope', None),
+def selection(args, inventory):
+    return dict(**({'inventory': c.digest(inventory)} if inventory else {}),
+                devices=sorted(getattr(args, 'device', [])), scope=getattr(args, 'scope', None),
                 project_alias=getattr(args, 'project_alias', None))
 
 
@@ -448,6 +463,10 @@ def scope_observation(home, alias, policy):
             description['eligible'] = commits.eligibility(root, git_before, timeout, detached=True) is None
             # A common directory identifies worktrees on this enrolled endpoint only.
             description['common_dir'] = c.digest(description['common_dir'])
+            try:
+                description['repository_digest'] = c.digest(origin(root, timeout)[0])
+            except c.MaskError:
+                description['repository_digest'] = None
             if (description['origin'] or '').startswith('file:'):
                 description['origin'] = None
         description.pop('root')
@@ -673,7 +692,9 @@ def upgrade_action(home, intent, policy):
     payload = intent['payload']
     alias = payload['scope']
     if intent['action'] == UPGRADE[0] and 'candidate' not in payload:
-        return scope_observation(home, alias, policy)[0]
+        observed, root, scope, *_ = scope_observation(home, alias, policy)
+        observed['deployment'] = parity.readiness(home, root, scope['scope'])
+        return observed
     key = c.digest(observation_facts(intent))
     path = durable_path(home, 'upgrade-results', key)
     receipt = fleet.data(path, missing=True)
@@ -799,20 +820,10 @@ def scope_aliases(args, peer):
             if grant.get('upgrade') and (requested is None or grant['scope'] == requested)]
 
 
-def upgrade_plan(home, args, peers, signer, timeout):
-    from contextlib import nullcontext
+def inspect_scopes(home, args, peers, signer, timeout, inventory, config):
     import mask_control as control
-    import mask_resolve as resolve
-    import mask_update
-    import mask_upgrade_groups as groups
 
-    config = config_at(home)
-    if config is None:
-        c.fail('config.missing', 'Initialize the controller and fetch its approved tap catalogs before fleet upgrade.', 4)
-    if getattr(args, 'forward', False):
-        c.fail('invocation.invalid', 'Fleet upgrade acquires only the exact selected objects from each device’s approved taps.', 2)
     jobs = []
-    by_peer = {peer['name']: peer for peer in peers}
     for peer in peers:
         aliases = scope_aliases(args, peer)
         jobs.extend((peer, alias) for alias in aliases or [None])
@@ -833,20 +844,27 @@ def upgrade_plan(home, args, peers, signer, timeout):
 
     with ThreadPoolExecutor(max_workers=min(8, len(jobs))) as executor:
         rows = list(executor.map(inspect, jobs))
-    described = {}
-    for index, row in enumerate(rows):
-        if row['status'] != 'observed':
-            continue
-        observation = row['observation']
-        row['scope_type'] = observation['scope_type']
-        fact = observation['git']
-        if not fact or not fact['git']:
-            continue
-        key = f'{index:03d}'
-        described[key] = dict(fact, root=key, common_dir=row['device'] + '/' + fact['common_dir'])
-    grouped = groups.partition(list(described.values()))
-    in_group = {fact['root'] for group in grouped for fact in group}
-    grouped.extend([fact] for key, fact in described.items() if key not in in_group)
+    grouped, check = parity.review(home, config, rows, inventory, timeout)
+    return rows, grouped, check
+
+
+def upgrade_plan(home, args, peers, signer, timeout, inventory):
+    from contextlib import nullcontext
+    import mask_control as control
+    import mask_resolve as resolve
+    import mask_update
+    import mask_upgrade_groups as groups
+
+    config = config_at(home)
+    if config is None:
+        c.fail('config.missing', 'Initialize the controller and fetch its approved tap catalogs before fleet upgrade.', 4)
+    if getattr(args, 'forward', False):
+        c.fail('invocation.invalid', 'Fleet upgrade acquires only the exact selected objects from each device’s approved taps.', 2)
+    by_peer = {peer['name']: peer for peer in peers}
+    rows, grouped, check = inspect_scopes(home, args, peers, signer, timeout, inventory, config)
+    for row in rows:
+        if row['status'] == 'observed':
+            row['scope_type'] = row['observation']['scope_type']
     groups_data = []
     memo = {}
 
@@ -876,7 +894,7 @@ def upgrade_plan(home, args, peers, signer, timeout):
             candidate = candidate_for(observation)
             if candidate['lock'] == observation['lock']:
                 authorize_candidate(row, candidate)
-                row.update(status='not_applicable', reason='fleet.scope_current')
+                row.update(status='not_applicable', reason='fleet.packages_current', project_blocker=reason)
                 return
         except c.MaskError as error:
             reason = error
@@ -885,16 +903,35 @@ def upgrade_plan(home, args, peers, signer, timeout):
     for group in grouped:
         eligible = [fact for fact in group if fact['clean'] and fact['eligible']
                     and by_peer[rows[int(fact['root'])]['name']]['authority']['scopes'][rows[int(fact['root'])]['scope']].get('commit')]
-        canonical, reason = groups.choose(eligible, None, True, ())
+        defaults = [fact for fact in group if fact['branch'] and (
+            fact['branch'] == fact['default_branch'] if fact['default_branch'] else fact['branch'] in ('main', 'master'))]
+        signatures = {fact['head'] for fact in defaults}
+        members = [rows[int(fact['root'])] for fact in group]
+        if inventory:
+            # Never create an unpublished project commit during a publication check.
+            canonical, reason = None, 'published_controls_only'
+        elif len(signatures) > 1:
+            canonical, reason = None, 'conflicting_primaries'
+        else:
+            canonical, reason = groups.choose([fact for fact in defaults if fact in eligible], None, True, ())
         groups_data.append(dict(repository=groups.identity(group), reason=reason,
+                                controls_agree=len({c.digest(row['controls']) for row in members}) == 1,
+                                revisions_agree=len({fact['head'] for fact in group}) == 1,
                                 canonical=target_ref(rows[int(canonical['root'])]) if canonical else None,
                                 members=[target_ref(rows[int(fact['root'])]) for fact in group]))
         if not canonical:
             for fact in group:
                 row = rows[int(fact['root'])]
-                project_blocker(row, 'upgrade.group_ambiguous' if eligible else 'fleet.commit_ineligible')
+                if inventory or row['bundle_drift']:
+                    project_blocker(row, 'fleet.project_review_required')
+                else:
+                    project_blocker(row, 'upgrade.group_ambiguous' if eligible else 'fleet.commit_ineligible')
             continue
         main = rows[int(canonical['root'])]
+        if main['bundle_drift']:
+            for row in members:
+                project_blocker(row, 'fleet.project_review_required')
+            continue
         try:
             candidate = candidate_for(main['observation'])
             changed = candidate['lock'] != main['observation']['lock']
@@ -927,7 +964,9 @@ def upgrade_plan(home, args, peers, signer, timeout):
             continue
         try:
             candidate = candidate_for(row['observation'])
-            if row['scope_type'] == 'project' and candidate['lock'] != row['observation']['lock']:
+            if row['scope_type'] == 'project' and inventory:
+                project_blocker(row, 'fleet.project_review_required')
+            elif row['scope_type'] == 'project' and candidate['lock'] != row['observation']['lock']:
                 row.update(failure_row('fleet.commit_ineligible'))
             else:
                 plan_row(row, candidate)
@@ -935,7 +974,9 @@ def upgrade_plan(home, args, peers, signer, timeout):
             row.update(failure_row(error))
     settings = control.settings(home, missing=True)
     with control.snapshot(home, settings, signer) if settings else nullcontext(None) as history:
-        contributions = contribution_plan(history, rows, by_peer, signer, candidate_for)
+        # Inventory never delegates a project change, including a co-owned contribution.
+        targets = [row for row in rows if row.get('scope_type') == 'user'] if inventory else rows
+        contributions = contribution_plan(history, targets, by_peer, signer, candidate_for)
 
     def inspect_task(row):
         if row['status'] != 'planned':
@@ -974,7 +1015,7 @@ def upgrade_plan(home, args, peers, signer, timeout):
         if 'observation' in row:
             row['observation'].pop('declaration')
             row['observation'].pop('lock')
-    return dict(kind='upgrade', targets=rows, groups=groups_data, contributions=contributions)
+    return dict(kind='upgrade', targets=rows, groups=groups_data, contributions=contributions, project_check=check)
 
 
 def target_ref(row):

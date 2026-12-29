@@ -404,6 +404,131 @@ raise SystemExit(mask.main(sys.argv[1:]))
                          ('incompatible', 'fleet.program_incompatible'))
         self.assertEqual(self.git(device, 'rev-parse', 'HEAD'), after)
 
+    def test_project_inventory_publication_restore_and_no_op(self):
+        project, other = self.base / 'author', self.base / 'member'
+        upstream = self.base / 'project.git'
+        self.git(self.base, 'init', '--bare', '-b', 'main', str(upstream))
+        self.init_git(project)
+        self.git(project, 'remote', 'add', 'origin', str(upstream))
+        self.cli(self.device_home, 'install', 'fixture/alpha', '--project', project, '--no-update', env=self.env)
+        controls = ('.mask.json', '.mask.lock.json')
+        self.git(project, 'add', '-f', *controls)
+        self.git(project, 'commit', '-qm', 'review project')
+        self.git(project, 'push', '-q', 'origin', 'main')
+        self.git(self.base, 'clone', '-q', str(upstream), str(other))
+        self.identity(other)
+        self.cli(self.device_home, 'register', '--project', other, env=self.env)
+        self.cli(self.device_home, 'status', '--project', other, '--check', env=self.env)
+        grants = self.policy['scopes']
+        for name, root in [('first', other), ('second', project)]:
+            grants[name] = dict(scope='project', root=str(root), upgrade=True, commit=True,
+                                sources=grants['personal']['sources'])
+        self.policy['epoch'] += 1
+        self.policy['actions'] += ['upgrade-inspect', 'upgrade-apply']
+        self.authorize(self.policy)
+        self.set_peer('laptop', self.device, self.policy, self.device_home, ENTRY)
+
+        path = self.base / 'inventory.json'
+        members = [dict(device='laptop', scope=name) for name in ('first', 'second')]
+        entry = dict(checkout=str(project), repository=upstream.as_uri(),
+                     revision=self.git(project, 'rev-parse', 'HEAD'), primaries=members)
+        inventory = dict(schema_version=1, projects=[entry])
+        args = ('upgrade', '--all', '--inventory', str(path))
+
+        def preview(**kwargs):
+            path.write_text(json.dumps(inventory))
+            return self.public(*args, '--dry-run', **kwargs)['data']
+
+        first = preview()
+        self.assertTrue(first['project_check']['converged'], first['project_check'])
+        self.assertEqual(first['project_check']['matched'], 2)
+        self.assertFalse(self.public(*args, '--approve-plan', first['plan_hash'])['changed'])
+        self.assertEqual(preview()['plan_hash'], first['plan_hash'])
+        self.assertFalse(preview(offline='laptop')['project_check']['converged'])
+        members.append(dict(device='laptop', scope='missing'))
+        missing = preview()
+        self.assertEqual(missing['project_check']['coverage'][-1]['status'], 'ungranted')
+        self.assertFalse(self.public(*args, '--approve-plan', missing['plan_hash'], code=9)['data']['complete'])
+        members.pop()
+        self.cli(self.device_home, 'pin', 'fixture/alpha', '--project', project, env=self.env)
+        self.git(project, 'commit', '-qam', 'review a hold on the second primary')
+        ordinary = self.public('upgrade', '--all', '--dry-run')
+        self.assertFalse(ordinary['data']['project_check']['converged'])
+        self.assertFalse(ordinary['would_change'])
+        # File remotes don't expose private paths over RPC. Check both primaries by identity digest.
+        divergent = preview()['project_check']
+        self.assertFalse(divergent['converged'])
+        self.assertFalse(divergent['coverage'][1]['declaration_matches'])
+        self.assertFalse(divergent['coverage'][1]['revision_matches'])
+        entry['revision'] = self.git(project, 'rev-parse', 'HEAD')
+        self.assertEqual(preview()['project_check']['publications'][0]['status'], 'revision_mismatch')
+        self.git(project, 'push', '-q', 'origin', 'main')
+        self.assertFalse(preview()['project_check']['converged'])
+        self.git(other, 'pull', '--ff-only', 'origin', 'main')
+        self.assertFalse(preview()['project_check']['converged'])
+        repair = ('repair', '--project', other)
+        task = self.cli(self.device_home, *repair, '--dry-run', env=self.env)['data']
+        self.cli(self.device_home, *repair, '--approve-plan', task['plan_hash'], env=self.env)
+        self.assertTrue(preview()['project_check']['converged'])
+        self.git(other, 'switch', '-qc', 'feature')
+        self.assertFalse(preview()['project_check']['converged'])
+        inventory['exceptions'] = [dict(members.pop(0), reason='Keep the feature branch')]
+        exempt = preview()['project_check']
+        self.assertTrue(exempt['converged'])
+        self.assertEqual(exempt['coverage'][-1]['status'], 'exception')
+        self.git(project, 'commit', '--allow-empty', '-qm', 'unpublished with identical controls')
+        changed = preview()['project_check']
+        self.assertFalse(changed['converged'])
+        self.assertTrue(changed['coverage'][0]['lock_matches'])
+        self.assertFalse(changed['coverage'][0]['revision_matches'])
+
+    def test_zero_package_changes_detects_missing_bundle_member_and_competing_defaults(self):
+        index = dict(schema_version=1, packages=dict(alpha='skills/alpha', beta='skills/beta'),
+                     bundles=dict(tools=dict(skills=[dict(source='fixture', id='alpha')])))
+        beta = self.source / 'skills/beta'
+        beta.mkdir()
+        (beta / 'SKILL.md').write_text('---\nname: beta\ndescription: Another skill\n---\n\nBeta.\n')
+
+        def publish():
+            (self.source / 'mask-source.json').write_text(json.dumps(index))
+            self.git(self.source, 'add', 'skills', 'mask-source.json')
+            self.git(self.source, 'commit', '-qm', 'bundle definition')
+            self.git(self.source, 'push', '-q', str(self.remote), 'main')
+            for home in (self.controller_home, self.device_home):
+                self.cli(home, 'tap', 'fetch', 'fixture', env=self.env)
+
+        publish()
+        grants = self.policy['scopes']
+        roots = {}
+        for name in ('a-old', 'b-new'):
+            root = roots[name] = self.base / name
+            self.init_git(root)
+            self.git(root, 'remote', 'add', 'origin', 'ssh://git@fixture.invalid/shared.git')
+            self.cli(self.device_home, 'bundle', 'install', 'fixture/tools', '--project', root, env=self.env)
+            self.git(root, 'add', '-f', '.mask.json', '.mask.lock.json')
+            self.git(root, 'commit', '-qm', name)
+            grants[name] = dict(scope='project', root=str(root), upgrade=True, commit=True,
+                                sources=grants['personal']['sources'])
+            if name == 'a-old':
+                index['bundles']['tools']['skills'].append(dict(source='fixture', id='beta'))
+                publish()
+        self.policy['epoch'] += 1
+        self.policy['actions'] += ['upgrade-inspect', 'upgrade-apply']
+        self.authorize(self.policy)
+        self.set_peer('laptop', self.device, self.policy, self.device_home, ENTRY)
+        preview = self.public('upgrade', '--all', '--dry-run')
+        [group] = preview['data']['plan']['groups']
+        self.assertIsNone(group['canonical'])
+        self.assertEqual(group['reason'], 'conflicting_primaries')
+        self.assertFalse(group['controls_agree'])
+        self.assertFalse(preview['data']['project_check']['converged'])
+        self.assertFalse(preview['would_change'])
+        old, new = preview['data']['plan']['targets']
+        self.assertEqual(old['bundle_drift'][0]['missing'], ['fixture/beta'])
+        self.assertEqual(new['bundle_drift'], [])
+        self.assertNotIn('request', old)
+        self.assertNotIn('request', new)
+
     def test_canonical_project_fast_forward_and_cherry_pick_preserve_staging(self):
         project = self.base / 'main-project'
         self.init_git(project)
@@ -531,10 +656,13 @@ raise SystemExit(mask.main(sys.argv[1:]))
         self.assertEqual(rows['primary']['status'], 'planned')
         canonical_lock = rows['primary']['request']['candidate']['lock']
         self.assertEqual(canonical_lock['packages'][0]['commit'], selected)
+        self.assertFalse(preview['project_check']['converged'])
+        self.assertFalse(rows['current-dirty']['observation']['deployment']['ready'])
+        self.assertEqual(rows['current-diverged']['controls']['pins'], ['fixture/alpha'])
         diverged_lock = json.loads((projects['current-diverged'] / '.mask.lock.json').read_text())
         self.assertNotEqual(diverged_lock, canonical_lock)
         for name in ('current-dirty', 'current-diverged'):
-            self.assertEqual((rows[name]['status'], rows[name]['reason']), ('not_applicable', 'fleet.scope_current'))
+            self.assertEqual((rows[name]['status'], rows[name]['reason']), ('not_applicable', 'fleet.packages_current'))
             self.assertNotIn('request', rows[name])
         for name, reason in (('stale-dirty', 'fleet.controls_modified'), ('stale-diverged', 'fleet.controls_diverged'),
                              ('local-drift', 'fleet.local_drift')):
@@ -547,7 +675,7 @@ raise SystemExit(mask.main(sys.argv[1:]))
         self.assertIsNone(standalone['canonical'])
         result = self.public(*args, '--approve-plan', no_work['data']['plan_hash'], drop='upgrade-apply')
         [row] = result['data']['device_results']
-        self.assertEqual((row['status'], row['reason']), ('not_applicable', 'fleet.scope_current'))
+        self.assertEqual((row['status'], row['reason']), ('not_applicable', 'fleet.packages_current'))
         self.assertTrue(result['data']['complete'])
         self.assertFalse(result['changed'])
         self.assertFalse(missing_link.is_symlink())

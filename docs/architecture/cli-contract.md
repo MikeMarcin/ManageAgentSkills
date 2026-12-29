@@ -17,7 +17,7 @@ Skills are passive data unless the user approves a declared setup action.
 | Fleet device transport | `fleet controller`, `fleet device`, `fleet ping`, `fleet capability` | Explicit enrolled peer or the active local fleet |
 | Fleet catalog | `fleet tap [NAME URL]`, `fleet untap NAME` | Fleet-owned taps on all active peers or repeated `--device NAME` |
 | Fleet rollout | `fleet install`, `fleet update SOURCE/ID`, `fleet remove`, `fleet sync`, `fleet operation` | Frozen enrolled devices and an authorized personal or mapped project scope |
-| Fleet maintenance | `fleet upgrade [--all]`, `fleet update` | Explicitly authorized skill scopes or the separately granted MASK program origin |
+| Fleet maintenance | `fleet upgrade [--all] [--inventory FILE]`, `fleet update` | Explicitly authorized skill scopes or the separately granted MASK program origin |
 | Fleet convergence | `fleet control`, `fleet sync --local`, `fleet runner` | Explicit desired repository, optional separate receipt repository and current-user schedule |
 | Advanced recovery | `recover`, `recover --complete`, `recover --rollback` | The machine's one pending operation; bare `recover` only inspects |
 
@@ -511,6 +511,21 @@ Program update acquires an exact commit from the approved origin and records the
 ordinary local recovery journal before fast-forward. Unreachable inspection
 reports `offline`, failed verification or delivery can report `unknown`, and
 incompatible or unauthorized scopes have their own reported reasons.
+
+Fleet upgrade reports `data.plan.project_check` at review and
+`data.project_check` at the latest inspection, including after receipt replay.
+`peer_differences` separates revisions, declarations and locks. Target
+`controls`, `bundle_drift` and signed `observation.deployment` describe choices,
+catalog drift and local readiness. `fleet.packages_current` refers only to a
+scope's own package candidates. Conflicting project controls leave an ordinary
+apply incomplete. A successful maintenance receipt alone cannot verify publication.
+
+`data.fleet.project_inventory: 1` in capabilities advertises the private
+[version 1 inventory](../guides/fleet-rollouts.md#check-projects-against-published-controls).
+It binds the full selection and prevents project writes. Only this mode can
+report `project_check.converged: true`. Check `publications`, `coverage`,
+`matched` and `expected`. An incomplete inventory apply exits 9. A successful
+preview reports the observations even if convergence is false.
 
 See [fleet maintenance commands](../guides/fleet-rollouts.md#upgrade-skills-or-update-the-mask-program).
 

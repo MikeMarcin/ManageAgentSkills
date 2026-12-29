@@ -152,10 +152,17 @@ approved tap before reviewing an install or skill upgrade.
 mask tap fetch agentskills
 mask fleet install code-simplifier --dry-run
 mask fleet upgrade --all --dry-run
+mask fleet upgrade --all --inventory projects.json --dry-run --json
 mask fleet update --dry-run
 ```
 
-Run the same command with `--approve-plan HASH` to apply the reviewed effects.
+Zero package upgrades can hide different selections. For shared projects,
+[check the primaries and live upstreams](docs/guides/fleet-rollouts.md#check-projects-against-published-controls)
+with a private inventory. Review the differences, publish one project lock,
+restore it on each primary and recheck `data.project_check.converged`.
+Without an inventory, publication and coverage remain unverified.
+
+Replace `--dry-run` with `--approve-plan HASH` to apply the reviewed effects.
 Bare fleet install targets authorized personal scopes. Fleet upgrade updates
 skills in granted scopes and propagates one canonical controls commit per
 eligible project repository. Bare fleet update targets all active enrolled

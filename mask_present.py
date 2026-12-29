@@ -1385,6 +1385,18 @@ def fleet_rollout_lines(data):
             lines.append('  MASK program revision ' + clean(plan['candidate']['candidate']))
         for group in plan.get('groups', []):
             lines.append(f"  Repository {clean(group['repository'])} ({clean(group['reason'])})")
+            if not group.get('controls_agree', True):
+                lines.append('    Project declarations or exact locks differ.')
+            if not group.get('revisions_agree', True):
+                lines.append('    Checkout revisions differ.')
+        check = data.get('project_check')
+        if check and (check.get('coverage') or check.get('publications')):
+            result = 'verified' if check['converged'] else 'incomplete'
+            lines.append(f"  Published project convergence {result}, inventory {check['inventory']}")
+            for item in check['publications']:
+                lines.append(f"    {clean(item['repository'])} {clean(item['status'])} {clean(item.get('advertised', ''))}")
+            for item in check['coverage']:
+                lines.append(f"    {clean(item['device'])}/{clean(item['scope'] or '-')}: {clean(item['status'])}")
         for publication in data.get('control_publications', []):
             lines.append(f"  Published contribution operation {clean(publication['operation'])}")
         for row in data.get('device_results', plan['targets']):
@@ -1393,6 +1405,10 @@ def fleet_rollout_lines(data):
             commit = row.get('receipt', {}).get('commit')
             effect = f" {clean(commit)}" if commit else ''
             lines.append(f"  {clean(row['name'])}{scope}: {clean(row['status'])}{reason}{effect}")
+            for drift in row.get('bundle_drift', []):
+                lines.append(f"    Review bundle {clean(drift['bundle'])} ({clean(drift.get('reason', 'definition changed'))})")
+            if row.get('observation', {}).get('deployment', {}).get('ready') is False:
+                lines.append('    Local deployment needs attention.')
             if not data.get('device_results'):
                 for change in row.get('changes', []):
                     lines.append(f"    {clean(change['coordinate'])} {clean(change['before_commit'])} → {clean(change['after_commit'])}")
@@ -2117,6 +2133,7 @@ OPTION_HELP = {
     'import-mode': 'Default mode for fleet installs: tap or copy',
     'receipts': 'Separate private Git repository for signed device receipts',
     'all-devices': 'Select every active enrolled device',
+    'inventory': 'Check designated project primaries against reviewed upstream revisions',
     'project-alias': 'Select the project alias already granted by each device',
     'forward': 'Forward exact package bytes where the device grants permission',
     'local': 'Pull the latest approved intent for this device',

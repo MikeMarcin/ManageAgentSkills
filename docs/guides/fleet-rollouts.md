@@ -174,8 +174,10 @@ changes. The bounded transfer covers the control-only commit, and unrelated
 staging is preserved. A scope that needs a lock change is blocked if its
 controls are dirty or diverged or if it cannot use a canonical commit. When
 one of those scopes already matches its own exact candidate, the plan reports
-`not_applicable` with reason `fleet.scope_current` and skips the local upgrade,
-including repair and any Git changes. Personal scopes never commit.
+`not_applicable` with reason `fleet.packages_current` and skips the local upgrade,
+including repair and any Git changes. Competing default-branch heads prevent
+canonical selection. Changed bundle definitions require a reviewed project
+upgrade. Personal scopes never commit.
 
 `fleet update` reviews the exact revision advertised by the controller's
 approved MASK origin. Each device needs its own program grant for that
@@ -199,6 +201,79 @@ interrupted package setup leaves any already committed locks/links in place and
 never silently reruns under the same accepted task. Inspect and repair it locally,
 then review a new task; an unresolved attempt reports
 `fleet.setup_outcome_unknown`. A lost completed receipt is safe to query/retry.
+
+### Check projects against published controls
+
+A machine may have every version it selected and still be missing a skill.
+Even with zero changes, inspect `data.project_check`, the groups and every
+target in `data.plan`. Without an inventory, coverage and publication are
+unknown. The command can see only the grants it inspected. Neither
+`data.complete` for the requested effects nor `fleet.packages_current` proves
+that all primaries agree.
+
+Keep a private JSON file on the controller. List each project once. Use its
+reviewed origin, an absolute controller checkout with that commit already
+fetched, the full reviewed default-branch commit and every expected device and
+scope alias, including missing grants. Record a reason for each separately
+maintained grant. For example, replace the illustrative values below.
+
+```json
+{
+  "schema_version": 1,
+  "projects": [{
+    "checkout": "/work/editor",
+    "repository": "https://github.com/example/editor.git",
+    "revision": "0123456789abcdef0123456789abcdef01234567",
+    "primaries": [
+      {"device": "desktop", "scope": "editor"},
+      {"device": "laptop", "scope": "editor-2"}
+    ]
+  }],
+  "exceptions": [
+    {"device": "laptop", "scope": "prototype", "reason": "Separate feature branch with a version hold"}
+  ]
+}
+```
+
+```sh
+mask fleet device list --json
+mask tap fetch agentskills --json
+mask fleet upgrade --all --dry-run --json
+mask fleet upgrade --all --inventory projects.json --dry-run --json
+```
+
+Inventory mode checks projects without changing their files, Git history or
+fleet contributions. Personal scopes still have their usual upgrade plans.
+The controller checks the named origin's live default branch, then reads the
+reviewed controls from Git objects. It never fetches from a URL supplied by
+a device. A missing object needs an ordinary authorized Git fetch. A different
+advertised commit needs fresh review. The inventory cannot authorize a device
+or discover a checkout omitted from both inventory and grants.
+
+1. Compare the selected IDs, pins, manual contributions, bundle definitions,
+   deployed payloads and both control files with every primary. Review unique
+   local changes in either direction. An older published lock may omit a valid
+   addition. Resolve conflicting choices before adopting either copy.
+2. On one authorized checkout based on the published tip, preview
+   `mask upgrade --project PATH --dry-run --json`. This includes bundle changes.
+   Review additions, removals, setup and replacements. Apply that exact task
+   with `--approve-plan HASH` in place of `--dry-run`. Inspect the diff and
+   `mask status --project PATH --check --json`. When authorized, commit just
+   the reviewed files and publish once through the project's Git workflow.
+   Verify the live default branch and record its full revision.
+3. Use the project's Git workflow to fast-forward eligible primaries to that
+   commit. Stop at overlapping edits, pins, unpublished history or a different
+   branch. Preserve the work and resolve it explicitly. For a fresh clone use
+   `mask register PATH --dry-run --json`. For an existing installation use
+   `mask repair --project PATH --dry-run --json`. Review and apply the returned
+   hash, then run status again. These commands restore the published lock.
+4. Repeat both previews. Check every publication, coverage row, exception,
+   checkout revision, exact declaration and lock match, and local deployment.
+   An old peer with no signed readiness evidence cannot establish convergence.
+   Check ungranted primaries separately only with direct authority and report
+   those results separately. Offline or unlisted scopes, unverified exceptions
+   and stale controls leave the inventory check incomplete. Report personal
+   readiness separately. Filesystem checks cannot establish host loading.
 
 ## Read the results and catch up
 
