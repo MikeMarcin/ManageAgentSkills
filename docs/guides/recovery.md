@@ -33,6 +33,13 @@ HEAD and index may advance while the exact generation inputs and all other guard
 must still match. Broader operations retain their Git guards. Recovery never
 reruns a setup script.
 
+Rolling back a checkout's first registration also works after its branch, index,
+declaration or lock changes, for example when a new worktree switches branches while
+its registration is still running. The rollback only removes links and discovery
+manifests that MASK created, and only while they still hold the bytes MASK wrote.
+It refuses if the current branch tracks one of those paths or a merge or rebase is
+unfinished. Completion still requires the original branch and controls.
+
 Rollback of a newly introduced development link may proceed after its mutable
 package bytes change, because it restores the previous pinned link rather than
 using those bytes. Source identity, checkout observations, destination links and

@@ -836,11 +836,11 @@ def check_current(pending, home, *, side='after'):
     if 'development' in pending:
         pinned.check_development(pending, side=side)
     if 'pinned' in pending:
-        pinned.check_observations(pending, home)
+        pinned.check_observations(pending, home, side=side)
         pinned.verify_transition(pending, home)
     if 'controls' in pending:
         from mask_ensure import check_controls, check_reused_roles
-        check_controls(pending, home)
+        check_controls(pending, home, side=side)
         check_reused_roles(pending, home)
     if 'launcher' in pending:
         from mask_install import check_launcher
@@ -962,11 +962,11 @@ def restore(pending, home, side, *, inject=False, project_artifacts=None):
         if 'development' in pending:
             pinned.check_development(pending, side=side)
         if 'pinned' in pending:
-            pinned.check_observations(pending, home, affected=entry['root'])
+            pinned.check_observations(pending, home, affected=entry['root'], side=side)
             pinned.verify_transition(pending, home, entry)
         if 'controls' in pending:
             from mask_ensure import check_controls
-            check_controls(pending, home)
+            check_controls(pending, home, side=side)
         set_link(entry, side, inject=inject)
         if inject:
             checkpoint('link')
@@ -980,7 +980,7 @@ def restore(pending, home, side, *, inject=False, project_artifacts=None):
             checkpoint('manifest')
     for entry in pending.get('files', []):
         affected = entry['root'] if entry['role'] not in ('selection_policy', 'machine_config') else None
-        pinned.check_observations(pending, home, affected=affected)
+        pinned.check_observations(pending, home, affected=affected, side=side)
         path = pinned.file_path(entry, home)
         actual = c.read_text(path, missing=True)
         if actual not in (entry['before'], entry['after']):
@@ -1063,7 +1063,7 @@ def restore(pending, home, side, *, inject=False, project_artifacts=None):
 def check_final_controls(pending, home, side):
     if 'pinned' not in pending:
         return
-    pinned.check_observations(pending, home)
+    pinned.check_observations(pending, home, side=side)
     for entry in pending.get('files', []):
         if c.read_text(pinned.file_path(entry, home), missing=True) != entry[side]:
             c.fail('recovery.conflict', 'Final typed control bytes differ from the selected transaction side.', 8)

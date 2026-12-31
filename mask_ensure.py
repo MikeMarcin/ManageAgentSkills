@@ -615,7 +615,8 @@ def validate_controls(pending, home):
         c.fail('recovery.conflict', 'Readiness journal changes authority.', 8)
 
 
-def check_controls(pending, home):
+def check_controls(pending, home, *, side='after'):
+    from mask_pinned import align_withdrawn_registration
     controls = pending['controls']
     if c.read_text(home / 'integration.json', 'integration', missing=True) not in (controls['policy_before'], controls['policy_after']):
         c.fail('recovery.conflict', 'Readiness authority changed after preparation.', 8)
@@ -625,12 +626,13 @@ def check_controls(pending, home):
             c.fail('recovery.conflict', 'Readiness worktree changed after preparation.', 8, root=str(root))
         actual = workspace_observation(root, scope=expected.get('scope', 'project'), home=home)
         align_workspace_identities(expected, actual)
+        align_withdrawn_registration(pending, side, expected, actual)
         if actual != expected:
             c.fail('recovery.conflict', 'Readiness worktree or declaration changed after preparation.', 8, root=str(root))
 
 
 def restore_controls(pending, home, side):
-    check_controls(pending, home)
+    check_controls(pending, home, side=side)
     controls = pending['controls']
     if controls['policy_before'] != controls['policy_after']:
         c.atomic_text(home / 'integration.json', controls['policy_' + side], c.read_text(home / 'integration.json', 'integration'))

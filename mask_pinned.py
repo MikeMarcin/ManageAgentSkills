@@ -316,7 +316,38 @@ def unrelated_upgrade_head(pending, root, expected, actual):
     return not changed
 
 
-def check_observations(pending, home, *, affected=None):
+def align_withdrawn_registration(pending, side, expected, actual):
+    """Rolling back a first registration only removes MASK's own new links and manifests.
+
+    The branch, index, declaration and lock decide what to create, so none of them
+    can change what this rollback removes. A worktree whose branch switched during
+    registration would otherwise block every later operation on the machine.
+    Completion, existing registrations and every other effect keep their guards, and
+    each link or manifest must still hold the exact bytes MASK wrote.
+    """
+    fields = ('head', 'index', 'manifest', 'lock')
+    if side != 'before' or expected.get('scope', 'project') != 'project' or all(
+            actual.get(field) == expected.get(field) for field in fields):
+        return
+    root = expected['root']
+    if root in c.consumer_records(pending['before_state']) or pending.get('controls', {}).get('reused_roles') or any(
+            pending.get(key) for key in ('manifests', 'files', 'setup', 'git', 'launcher', 'development',
+                                         'selection_change', 'native_roles', 'retired_files', 'fleet')):
+        return
+    created = [entry for entry in pending['links'] + pending.get('discovery_manifests', []) if entry['root'] == root]
+    if any(entry['before'] is not None for entry in created):
+        return
+    # The new branch may track one of these paths. Removing it would edit the user's files.
+    if created and c.git_frozen(Path(root), 'ls-files', '--', *(':(literal)' + entry['relative'] for entry in created)):
+        return
+    for field in fields:
+        if field in expected:
+            actual[field] = expected[field]
+        else:
+            actual.pop(field, None)
+
+
+def check_observations(pending, home, *, affected=None, side='after'):
     """Check all roots at transaction boundaries and the affected root just before each write."""
     import mask_ensure as readiness
     from mask_setup import frozen_publication, check_frozen_inputs
@@ -360,6 +391,7 @@ def check_observations(pending, home, *, affected=None):
                     actual.pop(field, None)
         if actual.get('head') != expected.get('head') and unrelated_upgrade_head(pending, root, expected, actual):
             actual['head'] = expected['head']
+        align_withdrawn_registration(pending, side, expected, actual)
         if actual != expected:
             c.fail('recovery.conflict', 'Pinned workspace, index or branch changed.', 8,
                    root=str(root), changed_fields=sorted(key for key in actual.keys() | expected.keys() if actual.get(key) != expected.get(key)))
