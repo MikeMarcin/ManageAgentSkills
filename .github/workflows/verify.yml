@@ -39,5 +39,5 @@ jobs:
           python -m pip install -r .ci-agent-skills/requirements-dev.txt
           python -B scripts/verify_documentation.py --root . --agent-skills .ci-agent-skills
           python -B .ci-agent-skills/scripts/verify_mask_examples.py --mask-program .
-          python -B .ci-agent-skills/scripts/verify_rfc_bundle.py --mask-program .
+          python -B .ci-agent-skills/scripts/verify_spec_bundle.py --mask-program .
           python -B .ci-agent-skills/scripts/verify_selected_skill_imports.py --mask-program .

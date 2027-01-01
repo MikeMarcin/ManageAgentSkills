@@ -52,8 +52,8 @@ mask upgrade
 `install` locks the selected version and deploys it for Claude Code, Codex and Antigravity. MASK uses the target ID `gemini` for Antigravity. Its project skill manifest points to verified packages inside the checkout. `upgrade` updates skills and puts their declared prerequisites in place, asking before running any setup a skill ships. It also reconciles prerequisites when the version is already current. Use `pin` to hold a version across upgrades. Its deployment and setup still receive repairs.
 
 Commit `.mask.json` and `.mask.lock.json` so other checkouts can restore the same
-selections and versions. To use `implement-rfc`, first configure its
-[consumer workflow context](https://github.com/MikeMarcin/AgentSkills#configure-implement-rfc).
+selections and versions. To use the spec, RFC and issue commands, first configure their
+[consumer workflow context](https://github.com/MikeMarcin/AgentSkills#configure-the-spec-rfc-and-issue-commands).
 
 ## Make everything work
 
@@ -97,7 +97,7 @@ checkout without upgrading versions.
 
 `register`, `install`, `uninstall`, `list`, `pin`, `unpin`, `upgrade`, `repair`, and
 `status` default to the **current checkout**. Add `--user` for personal skills.
-ID names a skill and TAP/BUNDLE a named bundle, such as `agentskills/rfc`.
+ID names a skill and TAP/BUNDLE a named bundle, such as `agentskills/spec-toolkit`.
 `upgrade`, `repair`, `status`, and `list` accept `--all` for every registered
 checkout plus personal skills. On `pin` and `unpin`, `--all` replaces ID and means
 all skills in the selected checkout; combine it with `--user` for personal skills.
@@ -123,8 +123,8 @@ pipe, combine `--dry-run --json`.
 `cleanup` are independent of your working directory.
 
 Named bundles expand a fetched source definition into explicit selections and exact
-locks. The canonical `agentskills/rfc` bundle contains author-rfc, grill-rfc, grill-me
-and implement-rfc. Configure implement-rfc's consumer context before installing it;
+locks. The canonical `agentskills/spec-toolkit` bundle contains the commands for specs, RFCs
+and issues and the `spec-toolkit-core` skill they share. Configure their consumer context before installing it;
 the installation review includes its required setup. Use `mask tap fetch agentskills`
 before browsing or previewing. Install adds to existing selections, and later definition
 changes and newer unheld members are reviewed together by `bundle upgrade`.

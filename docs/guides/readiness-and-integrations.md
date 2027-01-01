@@ -127,8 +127,8 @@ Then preview and approve the named role sets for sibling worktrees of the same
 physical Git repository. Repeat `--reuse-roles` to select multiple skills.
 
 ```sh
-mask integration approve --project . --linked-worktrees --reuse-roles implement-rfc --dry-run --json
-mask integration approve --project . --linked-worktrees --reuse-roles implement-rfc --approve-plan RETURNED_HASH --json
+mask integration approve --project . --linked-worktrees --reuse-roles spec-toolkit-core --dry-run --json
+mask integration approve --project . --linked-worktrees --reuse-roles spec-toolkit-core --approve-plan RETURNED_HASH --json
 ```
 
 The preview discloses exact package and input identities, configured routes, role
@@ -158,8 +158,8 @@ run the setup themselves, as long as you have already approved that exact packag
 version's setup somewhere on this device, for example in your personal scope:
 
 ```sh
-mask integration approve --project . --linked-worktrees --reuse-setup implement-rfc --dry-run --json
-mask integration approve --project . --linked-worktrees --reuse-setup implement-rfc --approve-plan RETURNED_HASH --json
+mask integration approve --project . --linked-worktrees --reuse-setup spec-toolkit-core --dry-run --json
+mask integration approve --project . --linked-worktrees --reuse-setup spec-toolkit-core --approve-plan RETURNED_HASH --json
 ```
 
 Repeat `--reuse-setup` for more skills, and combine it with `--reuse-roles` if you
@@ -205,18 +205,18 @@ first and open a new thread on it as an existing project.
 ### T3 Code worktrees
 
 T3 Code runs a project script when it creates a worktree. Start in the
-prepared main checkout. For a project with ignored `implement-rfc` roles,
+prepared main checkout. For a project with ignored `spec-toolkit-core` roles,
 include the role set in the approval. Repeat `--reuse-roles` for other
 generators. Omit it for projects without generated roles.
 
 ```sh
-mask integration approve --project . --linked-worktrees --reuse-roles implement-rfc --dry-run --json
-mask integration approve --project . --linked-worktrees --reuse-roles implement-rfc --approve-plan RETURNED_HASH --json
+mask integration approve --project . --linked-worktrees --reuse-roles spec-toolkit-core --dry-run --json
+mask integration approve --project . --linked-worktrees --reuse-roles spec-toolkit-core --approve-plan RETURNED_HASH --json
 ```
 
 T3 Code can create a worktree from a branch newer than your main checkout. To keep
 those worktrees working once you have approved the newer version's setup anywhere on
-this device, add `--reuse-setup implement-rfc` to both commands. Read
+this device, add `--reuse-setup spec-toolkit-core` to both commands. Read
 [what you accept](#reuse-approved-setup) first. The project script below stays the
 same.
 

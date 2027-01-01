@@ -15,9 +15,9 @@ def main():
                         help='Explicit canonical AgentSkills source checkout (no personal installation required).')
     args = parser.parse_args()
     root = args.root.resolve()
-    assets = args.agent_skills.resolve() / 'skills/implement-rfc'
+    assets = args.agent_skills.resolve() / 'skills/spec-toolkit-core'
     if not (assets / 'scripts/board_model.py').is_file():
-        parser.error('--agent-skills must contain skills/implement-rfc/scripts/board_model.py; clone AgentSkills first')
+        parser.error('--agent-skills must contain skills/spec-toolkit-core/scripts/board_model.py; clone AgentSkills first')
     sys.path.insert(0, str(assets / 'scripts'))
     import board_model as board
     import project_config

@@ -89,9 +89,9 @@ approved catalog, then review and install through the normal setup and recovery 
 ```sh
 mask tap fetch agentskills --json
 mask bundle list --source agentskills --json
-mask bundle show agentskills/rfc --json
-mask bundle install agentskills/rfc --dry-run --json
-mask bundle install agentskills/rfc --approve-plan RETURNED_HASH --json
+mask bundle show agentskills/spec-toolkit --json
+mask bundle install agentskills/spec-toolkit --dry-run --json
+mask bundle install agentskills/spec-toolkit --approve-plan RETURNED_HASH --json
 ```
 
 `install` adds a local contribution. It preserves manual per-skill agent targets,
